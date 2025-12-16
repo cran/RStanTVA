@@ -1,4 +1,4 @@
-#'@importFrom rstan extract stan_model sampling optimizing gqs sflist2stanfit rstan_options read_stan_csv
+#'@importFrom rstan extract stan_model sampling optimizing gqs sflist2stanfit rstan_options read_stan_csv expose_stan_functions get_stream get_rng unconstrain_pars log_prob grad_log_prob stanc
 #'@importFrom dplyr summarize mutate group_by %>% across if_else select bind_cols bind_rows rename last filter transmute n
 #'@importFrom tidyr pivot_longer pivot_wider crossing
 #'@importFrom readr read_table write_tsv
@@ -12,6 +12,8 @@
 #'@importFrom rlang .data .env
 #'
 
+
+add_rng <- function(txt,pre=NULL,post=NULL) gsub("^\\s*([^(]+)\\((.*)\\)[\\s;]*$", paste0("\\1_rng(",pre,"\\2",post,")"), txt, perl = TRUE)
 
 nolhs <- function(f) {
   stopifnot(inherits(f, "formula") || (is.call(f) && f[[1]] == "~"))
@@ -78,7 +80,7 @@ stantva_path <- function() {
 #' @param ... Additional arguments passed to \code{\link[readr:read_table]{read_table()}}.
 #' @return A TVA data object, which inherits from \code{data.frame}.
 #' @examples
-#' \donttest{
+#' \dontrun{
 #' data <- read_tva_data("data.dat")
 #' data
 #' }
@@ -109,7 +111,7 @@ read_tva_data <- function(file, set = LETTERS, ...) {
 #' @param ... Additional arguments passed to \code{\link[readr:write_tsv]{write_tsv()}}.
 #' @return No return value, called for side effects.
 #' @examples
-#' \donttest{
+#' \dontrun{
 #' data <- read_tva_data("data.dat")
 #' write_tva_data(data, "data.dat")
 #' }
@@ -149,7 +151,7 @@ setGeneric("model_code", function(object, type) UseMethod("model_code"))
 #' @param type The type of code to return (\code{stan}: formatted StanTVA, \code{stan2}: ready-to-compile Stan code, \code{cpp}: generated C++ code).
 #' @return A RStanTVA model code object (\code{stan}), or a string containing the code (\code{stan2} or \code{cpp}).
 #' @examples
-#' \donttest{
+#' \dontrun{
 #' model <- stantva_model(locations = 2)
 #' model_code(model)
 #' }
@@ -414,7 +416,7 @@ stantva_code <- function(
   for(x in formalArgs(sys.function())) {
     if(x %in% c("data","type")) next
     val <- get(x)
-    if(x == "priors") val <- deparse_prior(val)
+    if(x == "priors" && !isFALSE(val)) val <- deparse_prior(val)
     call_args[x] <- if(is.numeric(val) || is.character(val) || is.logical(val)) as.character(val) else deparse1(val)
     call_args_list[[x]] <- val
   }
@@ -653,7 +655,7 @@ stantva_code <- function(
     w_body <- sprintf("vector[%1$d] w = rep_vector(1.0/%1$d.0, %1$d);", locations)
   } else if(w_mode == "regions") {
     if(length(regions) == 0) stop("You must define regions if w_mode = 'regions'!")
-    add_param(name = "r", type = sprintf("simplex[%d]", length(regions)), ctype=sprintf("vector[%d]", length(regions)), rtype = "vector", dim = length(regions), prior = ~lognormal(0,0.2))
+    add_param(name = "r", type = sprintf("simplex[%d]", length(regions)), ctype=sprintf("vector<lower=machine_precision()>[%d]", length(regions)), rtype = "vector", dim = length(regions), prior = ~lognormal(0,0.2))
     w_pars <- "r"
     w_body <- c(
       sprintf("vector[%1$d] w;", locations),
@@ -668,7 +670,7 @@ stantva_code <- function(
   } else if(w_mode == "locations") {
     w_pars <- "w"
     w_body <- NULL
-    add_param(name = "w", type = sprintf("simplex[%d]", locations), ctype=sprintf("vector[%d]", locations), rtype ="vector", dim = locations, prior = ~lognormal(0,1))
+    add_param(name = "w", type = sprintf("simplex[%d]", locations), ctype=sprintf("vector<lower=machine_precision()>[%d]", locations), rtype ="vector", dim = locations, prior = ~lognormal(0,1))
     for(i in seq_along(regions)) {
       #add_code(
       #  "generated quantities",
@@ -850,8 +852,8 @@ stantva_code <- function(
 
   # default parameter-unspecific priors
   default_priors <- prior("gamma(2.0,8.0)", "sd") +
-    prior("gamma(2.0,5.0))", "sd", coef = "Intercept") +
-    prior("lkj_corr(0.8)", "cor") +
+    prior("gamma(2.0,5.0)", "sd", coef = "Intercept") +
+    prior("lkj_corr(1.0)", "cor") +
     prior("normal(0.0,5.0)") +
     prior("normal(0.0,10.0)", coef = "Intercept")
 
@@ -860,7 +862,16 @@ stantva_code <- function(
     if(!is.null(parameters[[name]]$prior)) default_priors <- default_priors + set_prior(deparse1(rhs(parameters[[name]]$prior)), class = "global", dpar = name)
   }
 
-  priors <- default_priors + priors
+  priors <- if(isFALSE(priors)) NULL else default_priors + priors
+
+
+  eval_prior <- c()
+  b_prior <- c()
+  b_prior_args <- c()
+  global_prior <- c()
+  sd_prior <- list()
+  sd_prior_args <- list()
+  M_var <- 0L
 
   # hierarchical stuff
 
@@ -909,6 +920,7 @@ stantva_code <- function(
       sprintf("int M_%s = %s;", all_random_params$group, all_random_params$M_var),
       sprintf("array[N_%1$s] int<lower=0> Ntrials_by_%1$s = rep_array(0, N_%1$s);", clean_name(all_random_factors)),
       sprintf("array[N_%1$s,N] int<lower=0> trials_by_%1$s = rep_array(0, N_%1$s, N);", clean_name(all_random_factors)),
+      sprintf("matrix[N_%1$s,N_%1$s-1] Q_%1$s = sum_to_zero_basis(N_%1$s);", clean_name(all_random_factors)),
       if(length(all_random_factors) > 0) "for(i in 1:N) {",
       sprintf("\tNtrials_by_%1$s[%1$s[i]] += 1;", clean_name(all_random_factors)),
       sprintf("\ttrials_by_%1$s[%1$s[i],Ntrials_by_%1$s[%1$s[i]]] = i;", clean_name(all_random_factors)),
@@ -917,15 +929,22 @@ stantva_code <- function(
     add_code(
       "parameters",
       "vector[M] b;",
-      sprintf("corr_matrix[M_%1$s] r_%1$s;", all_random_params$group),
       sprintf("vector<lower=machine_precision()>[M_%1$s] s_%1$s;", all_random_params$group),
-      sprintf("array[N_%2$s] vector[M_%1$s] w_%1$s;", all_random_params$group, all_random_params$factor_txt)
+      sprintf("array[M_%1$s] unit_vector[N_%2$s-1] nw_%1$s;", all_random_params$group, all_random_params$factor_txt)
+    )
+    add_code(
+      "transformed parameters",
+      sprintf("matrix[N_%2$s,M_%1$s] w_%1$s;", all_random_params$group, all_random_params$factor_txt),
+      sprintf("for(i in 1:M_%1$s) w_%1$s[:,i] = (Q_%2$s * nw_%1$s[i]) * sqrt(N_%2$s - 1) * s_%1$s[i];", all_random_params$group, all_random_params$factor_txt),
+      sprintf("matrix[M_%1$s,M_%1$s] r_%1$s = sample_covariance(w_%1$s) ./ tcrossprod(to_matrix(s_%1$s));", all_random_params$group)
     )
     add_code(
       "transformed parameters",
       unlist(lapply(seq_len(nrow(all_params)), function(i) {
         if(all_params$dim[i] == 1) {
           sprintf("vector%2$s[N] %1$s;", all_params$name[i], gsub("^[^<>]*(<.*>)?[^<>]*$","\\1",parameters[[all_params$name[i]]]$type))
+        } else if(grepl("^simplex",parameters[[all_params$name[i]]]$type)) {
+          sprintf("matrix<lower=machine_precision(),upper=1.0-machine_precision()>[N,%2$d] %1$s;", all_params$name[i], all_params$dim[i])
         } else {
           sprintf("matrix%3$s[N,%2$d] %1$s;", all_params$name[i], all_params$dim[i], gsub("^[^<>]*(<.*>)?[^<>]*$","\\1",parameters[[all_params$name[i]]]$type))
         }
@@ -951,9 +970,9 @@ stantva_code <- function(
                      lapply(j, function(i) {
                        k <- match(all_random_effects$param[i], all_params$name)
                        if(all_params$dim[k] == 1L) {
-                         sprintf("\t%1$s[j] += Z_%2$s[j,map_%1$s_%2$s] * w_%2$s[i,map_%1$s_%2$s];", all_random_effects$param[i], all_random_effects$group[i])
+                         sprintf("\t%1$s[j] += Z_%2$s[j,map_%1$s_%2$s] * w_%2$s[i,map_%1$s_%2$s]';", all_random_effects$param[i], all_random_effects$group[i])
                        } else {
-                         sprintf("\t%1$s[j,%3$d] += Z_%2$s[j,map_%1$s_%3$d_%2$s] * w_%2$s[i,map_%1$s_%3$d_%2$s];", all_random_effects$param[i], all_random_effects$group[i], all_random_effects$index[i])
+                         sprintf("\t%1$s[j,%3$d] += Z_%2$s[j,map_%1$s_%3$d_%2$s] * w_%2$s[i,map_%1$s_%3$d_%2$s]';", all_random_effects$param[i], all_random_effects$group[i], all_random_effects$index[i])
                        }
                      })
                    ),
@@ -977,64 +996,124 @@ stantva_code <- function(
       "transformed data",
       sprintf("vector[M_%1$s] mu_w_%1$s = rep_vector(0.0, M_%1$s);", all_random_params$group)
     )
-    add_code(
-      "model",
-      unlist(lapply(seq_len(nrow(all_random_effects)), function(i) {
-        prior_slope <- get_prior(priors, "sd", group = all_random_effects$group[i], dpar = all_random_effects$param[i])
-        prior_intercept <- get_prior(priors, "sd", group = all_random_effects$group[i], dpar = all_random_effects$param[i], coef = "Intercept")
-        name <- all_random_effects$param[i]
-        gr <- all_random_effects$group[i]
-        index <- if(is.null(all_random_effects$index)) 1L else all_random_effects$index[i]
-        if(!is.null(prior_intercept) && !is.null(prior_slope)) {
-          if(prior_intercept == prior_slope) {
+
+
+    for(i in seq_len(nrow(all_random_effects))) {
+      prior_slope <- get_prior(priors, "sd", group = all_random_effects$group[i], dpar = all_random_effects$param[i])
+      prior_intercept <- get_prior(priors, "sd", group = all_random_effects$group[i], dpar = all_random_effects$param[i], coef = "Intercept")
+      name <- all_random_effects$param[i]
+      gr <- all_random_effects$group[i]
+      sd_prior_args[[gr]] <- c(
+        sd_prior_args[[gr]],
+        sprintf("int int_%1$s_%2$s", name, gr),
+        sprintf("int M_%1$s_%2$s", name, gr),
+        if(parameters[[name]]$hierarchical$dim == 1L) sprintf("array[] int map_%1$s_%2$s", name, gr) else sprintf("array[] int map_%1$s_%3$d_%2$s", name, gr, seq_len(parameters[[name]]$hierarchical$fdim))
+      )
+      index <- if(is.null(all_random_effects$index)) 1L else all_random_effects$index[i]
+      if(!is.null(prior_intercept) && !is.null(prior_slope)) {
+        if(prior_intercept == prior_slope) {
+          eval_prior <- c(
+            eval_prior,
             sprintf("%s ~ %s;", if(parameters[[name]]$hierarchical$dim == 1L) sprintf("s_%2$s[map_%1$s_%2$s]", name, gr) else sprintf("s_%2$s[map_%1$s_%3$d_%2$s]", name, gr, seq_len(parameters[[name]]$hierarchical$fdim)), prior_intercept)
-          } else {
-            c(
-              sprintf("if(int_%1$s_%2$s) {", name, gr),
-              sprintf("\t%2$s ~ %1$s;", prior_slope, if(parameters[[name]]$hierarchical$dim == 1L) sprintf("s_%2$s[map_%1$s_%2$s[:(int_%1$s_%2$s-1)]]", name, gr) else sprintf("s_%2$s[map_%1$s_%3$d_%2$s[:(int_%1$s_%2$s-1)]]", name, gr, index)),
-              sprintf("\t%2$s ~ %1$s;", prior_slope, if(parameters[[name]]$hierarchical$dim == 1L) sprintf("s_%2$s[map_%1$s_%2$s[(int_%1$s_%2$s+1):]]", name, gr) else sprintf("s_%2$s[map_%1$s_%3$d_%2$s[(int_%1$s_%2$s+1):]]", name, gr, index)),
-              sprintf("\t%2$s ~ %1$s;", prior_intercept, if(parameters[[name]]$hierarchical$dim == 1L) sprintf("s_%2$s[map_%1$s_%2$s[int_%1$s_%2$s]]", name, gr) else sprintf("s_%2$s[map_%1$s_%3$d_%2$s[int_%1$s_%2$s]]", name, gr, index)),
-              "} else {",
-              sprintf("\t%2$s ~ %1$s;", prior_slope, if(parameters[[name]]$hierarchical$dim == 1L) sprintf("s_%2$s[map_%1$s_%2$s]", name, gr) else sprintf("s_%2$s[map_%1$s_%3$d_%2$s]", name, gr, index)),
-              "}"
-            )
-          }
-        } else if(!is.null(prior_intercept)) {
-          c(
-            sprintf("// no prior for %s random slopes (group: %s)", name, gr),
-            sprintf("if(int_%1$s_%2$s) {", name, gr),
-            sprintf("\t%2$s ~ %1$s;", prior_intercept, if(parameters[[name]]$hierarchical$dim == 1L) sprintf("s_%2$s[map_%1$s_%2$s[int_%1$s_%2$s]]", name, gr) else sprintf("s_%2$s[map_%1$s_%3$d_%2$s[int_%1$s_%2$s]]", name, gr, index)),
-            "}"
           )
-        } else if(!is.null(prior_slope)) {
-          c(
-            sprintf("// no prior for %s random intercepts (group: %s)", name, gr),
+          sd_prior[[gr]] <- c(
+            sd_prior[[gr]],
+            sprintf("%s = %s;", if(parameters[[name]]$hierarchical$dim == 1L) sprintf("for(i in map_%1$s_%2$s) s_%2$s[i]", name, gr) else sprintf("for(i in map_%1$s_%3$d_%2$s) s_%2$s[i]", name, gr, seq_len(parameters[[name]]$hierarchical$fdim)), add_rng(prior_intercept))
+          )
+        } else {
+          eval_prior <- c(
+            eval_prior,
             sprintf("if(int_%1$s_%2$s) {", name, gr),
             sprintf("\t%2$s ~ %1$s;", prior_slope, if(parameters[[name]]$hierarchical$dim == 1L) sprintf("s_%2$s[map_%1$s_%2$s[:(int_%1$s_%2$s-1)]]", name, gr) else sprintf("s_%2$s[map_%1$s_%3$d_%2$s[:(int_%1$s_%2$s-1)]]", name, gr, index)),
             sprintf("\t%2$s ~ %1$s;", prior_slope, if(parameters[[name]]$hierarchical$dim == 1L) sprintf("s_%2$s[map_%1$s_%2$s[(int_%1$s_%2$s+1):]]", name, gr) else sprintf("s_%2$s[map_%1$s_%3$d_%2$s[(int_%1$s_%2$s+1):]]", name, gr, index)),
+            sprintf("\t%2$s ~ %1$s;", prior_intercept, if(parameters[[name]]$hierarchical$dim == 1L) sprintf("s_%2$s[map_%1$s_%2$s[int_%1$s_%2$s]]", name, gr) else sprintf("s_%2$s[map_%1$s_%3$d_%2$s[int_%1$s_%2$s]]", name, gr, index)),
             "} else {",
             sprintf("\t%2$s ~ %1$s;", prior_slope, if(parameters[[name]]$hierarchical$dim == 1L) sprintf("s_%2$s[map_%1$s_%2$s]", name, gr) else sprintf("s_%2$s[map_%1$s_%3$d_%2$s]", name, gr, index)),
             "}"
           )
-        } else {
-          c(
-            sprintf("// no prior for %s random intercepts (group: %s)", name, gr),
-            sprintf("// no prior for %s random slopes (group: %s)", name, gr)
+          sd_prior[[gr]] <- c(
+            sd_prior[[gr]],
+            sprintf("if(int_%1$s_%2$s) {", name, gr),
+            sprintf("\t%2$s = %1$s;", add_rng(prior_slope), if(parameters[[name]]$hierarchical$dim == 1L) sprintf("for(i in map_%1$s_%2$s[:(int_%1$s_%2$s-1)]) s_%2$s[i]", name, gr) else sprintf("for(i in map_%1$s_%3$d_%2$s[:(int_%1$s_%2$s-1)]) s_%2$s[i]", name, gr, index)),
+            sprintf("\t%2$s = %1$s;", add_rng(prior_slope), if(parameters[[name]]$hierarchical$dim == 1L) sprintf("for(i in map_%1$s_%2$s[(int_%1$s_%2$s+1):]) s_%2$s[i]", name, gr) else sprintf("for(i in map_%1$s_%3$d_%2$s[(int_%1$s_%2$s+1):]) s_%2$s[i]", name, gr, index)),
+            sprintf("\t%2$s = %1$s;", add_rng(prior_intercept), if(parameters[[name]]$hierarchical$dim == 1L) sprintf("s_%2$s[map_%1$s_%2$s[int_%1$s_%2$s]]", name, gr) else sprintf("s_%2$s[map_%1$s_%3$d_%2$s[int_%1$s_%2$s]]", name, gr, index)),
+            "} else {",
+            sprintf("\t%2$s = %1$s;", add_rng(prior_slope), if(parameters[[name]]$hierarchical$dim == 1L) sprintf("for(i in map_%1$s_%2$s) s_%2$s[i]", name, gr) else sprintf("for(i in map_%1$s_%3$d_%2$s) s_%2$s[i]", name, gr, index)),
+            "}"
           )
         }
-      })),
-      unlist(lapply(seq_len(nrow(all_random_params)), function(i) {
-        p_r <- get_prior(priors, "cor", group = all_random_params$group[i])
-        c(
-          sprintf("if(M_%s > 1) {", all_random_params$group[i]),
-          if(is.null(p_r)) sprintf("\t// no prior for %s random effects correlations", all_random_params$group[i]) else  sprintf("\tr_%1$s ~ %2$s;", all_random_params$group[i], p_r),
-          sprintf("\tw_%1$s ~ multi_normal(mu_w_%1$s, quad_form_diag(r_%1$s, s_%1$s));", all_random_params$group[i]),
-          "} else {",
-          sprintf("\tw_%1$s[,1] ~ normal(0.0, s_%1$s[1]);", all_random_params$group[i]),
+      } else if(!is.null(prior_intercept)) {
+        eval_prior <- c(
+          eval_prior,
+          sprintf("// no prior for %s random slopes (group: %s)", name, gr),
+          sprintf("if(int_%1$s_%2$s) {", name, gr),
+          sprintf("\t%2$s ~ %1$s;", prior_intercept, if(parameters[[name]]$hierarchical$dim == 1L) sprintf("s_%2$s[map_%1$s_%2$s[int_%1$s_%2$s]]", name, gr) else sprintf("s_%2$s[map_%1$s_%3$d_%2$s[int_%1$s_%2$s]]", name, gr, index)),
           "}"
         )
-      }))
-    )
+        sd_prior[[gr]] <- c(
+          sd_prior[[gr]],
+          sprintf("// no prior for %s random slopes (group: %s)", name, gr),
+          sprintf("if(int_%1$s_%2$s) {", name, gr),
+          sprintf("\t%2$s = %1$s;", add_rng(prior_intercept), if(parameters[[name]]$hierarchical$dim == 1L) sprintf("s_%2$s[map_%1$s_%2$s[int_%1$s_%2$s]]", name, gr) else sprintf("s_%2$s[map_%1$s_%3$d_%2$s[int_%1$s_%2$s]]", name, gr, index)),
+          "}"
+        )
+      } else if(!is.null(prior_slope)) {
+        eval_prior <- c(
+          eval_prior,
+          sprintf("// no prior for %s random intercepts (group: %s)", name, gr),
+          sprintf("if(int_%1$s_%2$s) {", name, gr),
+          sprintf("\t%2$s ~ %1$s;", prior_slope, if(parameters[[name]]$hierarchical$dim == 1L) sprintf("s_%2$s[map_%1$s_%2$s[:(int_%1$s_%2$s-1)]]", name, gr) else sprintf("s_%2$s[map_%1$s_%3$d_%2$s[:(int_%1$s_%2$s-1)]]", name, gr, index)),
+          sprintf("\t%2$s ~ %1$s;", prior_slope, if(parameters[[name]]$hierarchical$dim == 1L) sprintf("s_%2$s[map_%1$s_%2$s[(int_%1$s_%2$s+1):]]", name, gr) else sprintf("s_%2$s[map_%1$s_%3$d_%2$s[(int_%1$s_%2$s+1):]]", name, gr, index)),
+          "} else {",
+          sprintf("\t%2$s ~ %1$s;", prior_slope, if(parameters[[name]]$hierarchical$dim == 1L) sprintf("s_%2$s[map_%1$s_%2$s]", name, gr) else sprintf("s_%2$s[map_%1$s_%3$d_%2$s]", name, gr, index)),
+          "}"
+        )
+        sd_prior[[gr]] <- c(
+          sd_prior[[gr]],
+          sprintf("// no prior for %s random intercepts (group: %s)", name, gr),
+          sprintf("if(int_%1$s_%2$s) {", name, gr),
+          sprintf("\t%2$s = %1$s;", add_rng(prior_slope), if(parameters[[name]]$hierarchical$dim == 1L) sprintf("for(i in map_%1$s_%2$s[:(int_%1$s_%2$s-1)]) s_%2$s[i]", name, gr) else sprintf("for(i in map_%1$s_%3$d_%2$s[:(int_%1$s_%2$s-1)]) s_%2$s[i]", name, gr, index)),
+          sprintf("\t%2$s = %1$s;", add_rng(prior_slope), if(parameters[[name]]$hierarchical$dim == 1L) sprintf("for(i in map_%1$s_%2$s[(int_%1$s_%2$s+1):]) s_%2$s[i]", name, gr) else sprintf("for(i in map_%1$s_%3$d_%2$s[(int_%1$s_%2$s+1):]) s_%2$s[i]", name, gr, index)),
+          "} else {",
+          sprintf("\t%2$s = %1$s;", add_rng(prior_slope), if(parameters[[name]]$hierarchical$dim == 1L) sprintf("for(i in map_%1$s_%2$s) s_%2$s[i]", name, gr) else sprintf("for(i in map_%1$s_%3$d_%2$s) s_%2$s[i]", name, gr, index)),
+          "}"
+        )
+      } else {
+        eval_prior <- c(
+          eval_prior,
+          sprintf("// no prior for %s random intercepts (group: %s)", name, gr),
+          sprintf("// no prior for %s random slopes (group: %s)", name, gr)
+        )
+        sd_prior[[gr]] <- c(
+          sd_prior[[gr]],
+          sprintf("// no prior for %s random intercepts (group: %s)", name, gr),
+          sprintf("// no prior for %s random slopes (group: %s)", name, gr)
+        )
+      }
+
+    }
+
+    for(i in seq_len(nrow(all_random_params))) {
+      p_r <- get_prior(priors, "cor", group = all_random_params$group[i])
+      eval_prior <- c(
+        eval_prior,
+        sprintf("if(M_%s > 1) {", all_random_params$group[i]),
+        if(is.null(p_r)) sprintf("\t// no prior for %s random effects correlations", all_random_params$group[i]) else  sprintf("\tr_%1$s ~ %2$s;", all_random_params$group[i], p_r),
+        #sprintf("\tw_%1$s ~ multi_normal(mu_w_%1$s, quad_form(r_%1$s, to_matrix(s_%1$s)));", all_random_params$group[i]),
+        #"} else {",
+        #sprintf("\tw_%1$s[,1] ~ normal(0.0, s_%1$s[1]);", all_random_params$group[i]),
+        "}"
+      )
+
+      global_prior <- c(
+        global_prior,
+        #sprintf("matrix init_r_%1$s_rng(vector s_%1$s) { return %2$s; }", all_random_params$group[i], add_rng(p_r,pre=sprintf("size(s_%s),",all_random_params$group[i]))),
+        #sprintf("matrix init_w_%1$s_rng(int N_%2$s, matrix r_%1$s, vector s_%1$s) { matrix[N_%2$s, size(s_%1$s)] w_%1$s = rep_matrix(0.0, N_%2$s, size(s_%1$s)); for(i in 1:N_%2$s) w_%1$s[i,:] = to_row_vector(multi_normal_rng(rep_vector(0.0, size(s_%1$s)), quad_form(r_%1$s, to_matrix(s_%1$s)))); return w_%1$s; }", all_random_params$group[i], all_random_params$factor_txt[i])
+        #sprintf("matrix init_w_%1$s_rng(int N_%2$s, matrix r_%1$s, vector s_%1$s) { return rep_matrix(0.0, N_%2$s, size(s_%1$s)); }", all_random_params$group[i], all_random_params$factor_txt[i])
+        sprintf("matrix init_nw_%1$s_rng(int N_%2$s, vector s_%1$s) { matrix[size(s_%1$s),N_%2$s-1] ret; for(i in 1:rows(ret)) { for(j in 1:cols(ret)) ret[i,j]=std_normal_rng(); ret[i,:] /= norm2(ret[i,:]); } return ret; }", all_random_params$group[i], all_random_params$factor_txt[i])
+      )
+
+    }
 
   }
 
@@ -1060,56 +1139,114 @@ stantva_code <- function(
     )
   }
 
+  for(name in names(parameters)) {
 
-  add_code(
-    "model",
-    unlist(lapply(names(parameters), function(name) {
-      if(!is.null(parameters[[name]]$hierarchical)) {
-        prior_intercept <- get_prior(priors, "b", dpar=name, coef = "Intercept")
-        prior_slope <- get_prior(priors, "b", dpar=name)
-        if(!is.null(prior_intercept) && !is.null(prior_slope)) {
-          if(prior_intercept == prior_slope) {
-            sprintf("%s ~ %s;", if(parameters[[name]]$hierarchical$dim == 1L) sprintf("b[map_%1$s]", name) else sprintf("b[map_%1$s_%2$d]", name, seq_len(parameters[[name]]$hierarchical$fdim)), prior_intercept)
-          } else {
-            c(
-              sprintf("if(int_%1$s) {", name),
-              sprintf("\t%2$s ~ %1$s;", prior_slope, if(parameters[[name]]$hierarchical$dim == 1L) sprintf("b[map_%1$s[:(int_%1$s-1)]]", name) else sprintf("b[map_%1$s_%2$d[:(int_%1$s-1)]]", name, seq_len(parameters[[name]]$hierarchical$fdim))),
-              sprintf("\t%2$s ~ %1$s;", prior_slope, if(parameters[[name]]$hierarchical$dim == 1L) sprintf("b[map_%1$s[(int_%1$s+1):]]", name) else sprintf("b[map_%1$s_%2$d[(int_%1$s+1):]]", name, seq_len(parameters[[name]]$hierarchical$fdim))),
-              sprintf("\t%2$s ~ %1$s;", prior_intercept, if(parameters[[name]]$hierarchical$dim == 1L) sprintf("b[map_%1$s[int_%1$s]]", name) else sprintf("b[map_%1$s_%2$d[int_%1$s]]", name, seq_len(parameters[[name]]$hierarchical$fdim))),
-              "} else {",
-              sprintf("\t%2$s ~ %1$s;", prior_slope, if(parameters[[name]]$hierarchical$dim == 1L) sprintf("b[map_%1$s]", name) else sprintf("b[map_%1$s_%2$d]", name, seq_len(parameters[[name]]$hierarchical$fdim))),
-              "}"
-            )
-          }
-        } else if(!is.null(prior_intercept)) {
-          c(
-            sprintf("// no prior for %s fixed slopes", name),
-            sprintf("if(int_%1$s) {", name),
-            sprintf("\t%2$s ~ %1$s;", prior_intercept, if(parameters[[name]]$hierarchical$dim == 1L) sprintf("b[map_%1$s[int_%1$s]]", name) else sprintf("b[map_%1$s_%2$d[int_%1$s]]", name, seq_len(parameters[[name]]$hierarchical$fdim))),
-            "}"
-          )
-        } else if(!is.null(prior_slope)) {
-          c(
-            sprintf("// no prior for %s fixed intercepts", name),
+    if(!is.null(parameters[[name]]$hierarchical)) {
+      prior_intercept <- get_prior(priors, "b", dpar=name, coef = "Intercept")
+      prior_slope <- get_prior(priors, "b", dpar=name)
+      b_prior_args <- c(b_prior_args, if(parameters[[name]]$hierarchical$dim == 1L) sprintf("array[] int map_%1$s", name) else sprintf("array[] int map_%1$s_%2$d", name, seq_len(parameters[[name]]$hierarchical$fdim)))
+      b_prior_args <- c(b_prior_args, sprintf("int int_%1$s", name), sprintf("int M_%1$s", name))
+      if(!is.null(prior_intercept) && !is.null(prior_slope)) {
+        if(prior_intercept == prior_slope) {
+          eval_prior <- c(eval_prior, sprintf("%s ~ %s;", if(parameters[[name]]$hierarchical$dim == 1L) sprintf("b[map_%1$s]", name) else sprintf("b[map_%1$s_%2$d]", name, seq_len(parameters[[name]]$hierarchical$fdim)), prior_intercept))
+          b_prior <- c(b_prior, sprintf("%s = %s;", if(parameters[[name]]$hierarchical$dim == 1L) sprintf("for(i in map_%1$s) b[i]", name) else sprintf("for(i in map_%1$s_%2$d) b[i]", name, seq_len(parameters[[name]]$hierarchical$fdim)), add_rng(prior_intercept)))
+        } else {
+          eval_prior <- c(
+            eval_prior,
             sprintf("if(int_%1$s) {", name),
             sprintf("\t%2$s ~ %1$s;", prior_slope, if(parameters[[name]]$hierarchical$dim == 1L) sprintf("b[map_%1$s[:(int_%1$s-1)]]", name) else sprintf("b[map_%1$s_%2$d[:(int_%1$s-1)]]", name, seq_len(parameters[[name]]$hierarchical$fdim))),
             sprintf("\t%2$s ~ %1$s;", prior_slope, if(parameters[[name]]$hierarchical$dim == 1L) sprintf("b[map_%1$s[(int_%1$s+1):]]", name) else sprintf("b[map_%1$s_%2$d[(int_%1$s+1):]]", name, seq_len(parameters[[name]]$hierarchical$fdim))),
+            sprintf("\t%2$s ~ %1$s;", prior_intercept, if(parameters[[name]]$hierarchical$dim == 1L) sprintf("b[map_%1$s[int_%1$s]]", name) else sprintf("b[map_%1$s_%2$d[int_%1$s]]", name, seq_len(parameters[[name]]$hierarchical$fdim))),
             "} else {",
             sprintf("\t%2$s ~ %1$s;", prior_slope, if(parameters[[name]]$hierarchical$dim == 1L) sprintf("b[map_%1$s]", name) else sprintf("b[map_%1$s_%2$d]", name, seq_len(parameters[[name]]$hierarchical$fdim))),
             "}"
           )
-        } else {
-          c(
-            sprintf("// no prior for %s fixed intercepts", name),
-            sprintf("// no prior for %s fixed slopes", name)
+          b_prior <- c(
+            b_prior,
+            sprintf("if(int_%1$s) {", name),
+            sprintf("\t%2$s = %1$s;", add_rng(prior_slope), if(parameters[[name]]$hierarchical$dim == 1L) sprintf("for(i in map_%1$s[:(int_%1$s-1)]) b[i]", name) else sprintf("for(i in map_%1$s_%2$d[:(int_%1$s-1)]) b[i]", name, seq_len(parameters[[name]]$hierarchical$fdim))),
+            sprintf("\t%2$s = %1$s;", add_rng(prior_slope), if(parameters[[name]]$hierarchical$dim == 1L) sprintf("for(i in map_%1$s[(int_%1$s+1):]) b[i]", name) else sprintf("for(i in map_%1$s_%2$d[(int_%1$s+1):]) b[i]", name, seq_len(parameters[[name]]$hierarchical$fdim))),
+            sprintf("\t%2$s = %1$s;", add_rng(prior_intercept), if(parameters[[name]]$hierarchical$dim == 1L) sprintf("b[map_%1$s[int_%1$s]]", name) else sprintf("b[map_%1$s_%2$d[int_%1$s]]", name, seq_len(parameters[[name]]$hierarchical$fdim))),
+            "} else {",
+            sprintf("\t%2$s = %1$s;", add_rng(prior_slope), if(parameters[[name]]$hierarchical$dim == 1L) sprintf("for(i in map_%1$s) b[i]", name) else sprintf("for(i in map_%1$s_%2$d) b[i]", name, seq_len(parameters[[name]]$hierarchical$fdim))),
+            "}"
           )
         }
-      } else if(name %in% names(fixed)) {
-        sprintf("// prior ignored for fixed %s", name)
+      } else if(!is.null(prior_intercept)) {
+        eval_prior <- c(
+          eval_prior,
+          sprintf("// no prior for %s fixed slopes", name),
+          sprintf("if(int_%1$s) {", name),
+          sprintf("\t%2$s ~ %1$s;", prior_intercept, if(parameters[[name]]$hierarchical$dim == 1L) sprintf("b[map_%1$s[int_%1$s]]", name) else sprintf("b[map_%1$s_%2$d[int_%1$s]]", name, seq_len(parameters[[name]]$hierarchical$fdim))),
+          "}"
+        )
+        b_prior <- c(
+          b_prior,
+          sprintf("// no prior for %s fixed slopes", name),
+          sprintf("if(int_%1$s) {", name),
+          sprintf("\t%2$s = %1$s;", add_rng(prior_intercept), if(parameters[[name]]$hierarchical$dim == 1L) sprintf("b[map_%1$s[int_%1$s]]", name) else sprintf("b[map_%1$s_%2$d[int_%1$s]]", name, seq_len(parameters[[name]]$hierarchical$fdim))),
+          "}"
+        )
+      } else if(!is.null(prior_slope)) {
+        eval_prior <- c(
+          eval_prior,
+          sprintf("// no prior for %s fixed intercepts", name),
+          sprintf("if(int_%1$s) {", name),
+          sprintf("\t%2$s ~ %1$s;", prior_slope, if(parameters[[name]]$hierarchical$dim == 1L) sprintf("b[map_%1$s[:(int_%1$s-1)]]", name) else sprintf("b[map_%1$s_%2$d[:(int_%1$s-1)]]", name, seq_len(parameters[[name]]$hierarchical$fdim))),
+          sprintf("\t%2$s ~ %1$s;", prior_slope, if(parameters[[name]]$hierarchical$dim == 1L) sprintf("b[map_%1$s[(int_%1$s+1):]]", name) else sprintf("b[map_%1$s_%2$d[(int_%1$s+1):]]", name, seq_len(parameters[[name]]$hierarchical$fdim))),
+          "} else {",
+          sprintf("\t%2$s ~ %1$s;", prior_slope, if(parameters[[name]]$hierarchical$dim == 1L) sprintf("b[map_%1$s]", name) else sprintf("b[map_%1$s_%2$d]", name, seq_len(parameters[[name]]$hierarchical$fdim))),
+          "}"
+        )
+        b_prior <- c(
+          b_prior,
+          sprintf("// no prior for %s fixed intercepts", name),
+          sprintf("if(int_%1$s) {", name),
+          sprintf("\t%2$s = %1$s;", add_rng(prior_slope), if(parameters[[name]]$hierarchical$dim == 1L) sprintf("for(i in map_%1$s[:(int_%1$s-1)]) b[i]", name) else sprintf("for(i in map_%1$s_%2$d[:(int_%1$s-1)]) b[i]", name, seq_len(parameters[[name]]$hierarchical$fdim))),
+          sprintf("\t%2$s = %1$s;", add_rng(prior_slope), if(parameters[[name]]$hierarchical$dim == 1L) sprintf("for(i in map_%1$s[(int_%1$s+1):]) b[i]", name) else sprintf("for(i in map_%1$s_%2$d[(int_%1$s+1):]) b[i]", name, seq_len(parameters[[name]]$hierarchical$fdim))),
+          "} else {",
+          sprintf("\t%2$s = %1$s;", add_rng(prior_slope), if(parameters[[name]]$hierarchical$dim == 1L) sprintf("for(i in map_%1$s) b[i]", name) else sprintf("for(i in map_%1$s_%2$d) b[i]", name, seq_len(parameters[[name]]$hierarchical$fdim))),
+          "}"
+        )
       } else {
-        p <- get_prior(priors, "global", dpar=name)
-        if(is.null(p)) sprintf("// no prior for global %s", name) else if(grepl("^simplex\\b", parameters[[name]]$type)) sprintf("%1$s[:%2$d]/%1$s[%3$d] ~ %4$s;", name, parameters[[name]]$dim-1, parameters[[name]]$dim, p) else sprintf("%s ~ %s;", name, p)
+        eval_prior <- c(
+          eval_prior,
+          sprintf("// no prior for %s fixed intercepts", name),
+          sprintf("// no prior for %s fixed slopes", name)
+        )
+        b_prior <- c(
+          b_prior,
+          sprintf("// no prior for %s fixed intercepts", name),
+          sprintf("// no prior for %s fixed slopes", name)
+        )
       }
+    } else {
+      p <- get_prior(priors, "global", dpar=name)
+      eval_prior <- c(eval_prior, if(is.null(p)) sprintf("// no prior for global %s", name) else if(grepl("^simplex\\b", parameters[[name]]$type)) sprintf("%1$s[:%2$d]/%1$s[%3$d] ~ %4$s;", name, parameters[[name]]$dim-1, parameters[[name]]$dim, p) else sprintf("%s ~ %s;", name, p))
+      if(!is.null(p)) global_prior <- c(global_prior, if(grepl("^simplex\\b", parameters[[name]]$type)) sprintf("vector init_%1$s_rng() { vector[%3$d] %1$s; %1$s[%3$d] = 1.0; for(i in 1:%2$d) %1$s[i] = %4$s; return %1$s ./ sum(%1$s); }", name, parameters[[name]]$dim-1, parameters[[name]]$dim, add_rng(p)) else sprintf("real init_%1$s_rng() {return %2$s;}", name, add_rng(p)))
+    }
+  }
+
+  add_code(
+    "model",
+    eval_prior
+  )
+
+  initializers <- c(
+    sprintf("vector init_b_rng(%s) {", paste(b_prior_args, collapse=", ")),
+    sprintf("\tvector[%s] b;", M_var),
+    paste0("\t", b_prior),
+    "\treturn b;",
+    "}",
+    global_prior,
+    unlist(lapply(names(sd_prior), function(gr) {
+      c(
+        sprintf("vector init_s_%s_rng(%s) {", gr, paste(sd_prior_args[[gr]], collapse=", ")),
+        sprintf("\tvector[%2$s] s_%1$s = rep_vector(0.0, %2$s);", gr, all_random_params$M_var[match(gr, all_random_params$group)]),
+        paste0("\t", sd_prior[[gr]]),
+        sprintf("\treturn s_%s;", gr),
+        "}"
+      )
     }))
   )
 
@@ -1123,6 +1260,16 @@ stantva_code <- function(
       parmap(l_pars)
     )
   }
+
+  add_code(
+    "functions",
+    "real halfnormal_lpdf(vector x, real mu, real sigma) {",
+    "\treturn normal_lpdf(x | mu, sigma) + log2();",
+    "}",
+    "real halfnormal_lpdf(real x, real mu, real sigma) {",
+    "\treturn normal_lpdf(x | mu, sigma) + log2();",
+    "}"
+  )
 
 
   add_code(
@@ -1207,7 +1354,7 @@ stantva_code <- function(
     attr(df, "formula_lhs") <- formula_lhs
     attr(df, "random_factors") <- all_random_factors
   }
-  new("stantvacode", code = ret, config = call_args_list, include_path = stantva_path(), df = df, dim = dfdim, version = packageVersion(packageName()), priors = priors)
+  new("stantvacode", code = ret, config = call_args_list, include_path = stantva_path(), df = df, dim = dfdim, version = packageVersion(packageName()), priors = priors, initializers = initializers)
 }
 
 
@@ -1219,8 +1366,9 @@ stantva_code <- function(
 #'@slot dim The dimensions of the model parameters.
 #'@slot version The RStanTVA package version that was used to generate this model fit.
 #'@slot priors Priors for the model parameters.
+#'@slot initializers Stan code for the generation of initial samples
 #'@export
-setClass("stantvacode", slots = c("code" = "character", "config" = "list", "include_path" = "character", "df" = "integer", "dim" = "integer", "version" = "ANY", "priors" = "ANY"))
+setClass("stantvacode", slots = c("code" = "character", "config" = "list", "include_path" = "character", "df" = "integer", "dim" = "integer", "version" = "ANY", "priors" = "ANY", "initializers" = "character"))
 
 
 #'Show StanTVA code
@@ -1244,7 +1392,7 @@ setMethod("show", "stantvacode", function(object) {
 #'@param contrasts Any contrasts specified to factors in the data set.
 #'@return The StanTVA fit object.
 #'@examples
-#'\donttest{
+#'\dontrun{
 #'data <- read_tva_data("data.dat")
 #'model <- stantva_code(locations = 6)
 #'fit <- stancsv2stantvafit("chain1.csv", data, model)
@@ -1271,7 +1419,7 @@ stancsv2stantvafit <- function(csv_file, data, model, contrasts = list()) {
 #' @param stan_options The Stan options, passed to \code{\link[rstan:stan_model]{stan_model()}}
 #' @return The StanTVA model object.
 #' @examples
-#' \donttest{
+#' \dontrun{
 #' model <- stantva_model(locations = 2, task = "pr")
 #' model
 #' }
@@ -1286,6 +1434,15 @@ stantva_model <- function(..., stan_options = list()) {
   }
   m <- do.call(stan_model, stan_options) %>% as("stantvamodel")
   m@code <- mc
+  m@initializers <- new.env(parent = baseenv())
+  expose_stan_functions(stanc(model_code = c(
+    "functions {",
+    "\treal halfnormal_rng(real mu, real sigma) {",
+    "\t\treturn abs(normal_rng(mu, sigma));",
+    "\t}",
+    mc@initializers,
+    "}"
+  )), env = m@initializers)
   m
 }
 
@@ -1295,7 +1452,7 @@ stantva_model <- function(..., stan_options = list()) {
 #' @param file The file name.
 #' @return No return value, called for side effects.
 #' @examples
-#' \donttest{write_stantva_model(model, "model.stan")}
+#' \dontrun{write_stantva_model(model, "model.stan")}
 #'@export
 write_stantva_model <- function(model, file = stdout()) {
   code <- if(inherits(model, "stantvamodel") || inherits(model, "stantvafit")) {
@@ -1311,9 +1468,10 @@ write_stantva_model <- function(model, file = stdout()) {
 
 #'StanTVA model class
 #'@slot code The StanTVA code object that was used to compile this model.
+#'@slot initializers Compiled functions for generation of initial samples
 #'@importClassesFrom rstan stanmodel
 #'@export
-setClass("stantvamodel", contains = "stanmodel", slots = c("code" = "stantvacode"))
+setClass("stantvamodel", contains = "stanmodel", slots = c("code" = "stantvacode", "initializers" = "environment"))
 
 #'StanTVA fit class
 #'@slot stanmodel The StanTVA model object that was fitted to the data.
@@ -1328,7 +1486,7 @@ setClass("stantvafit", contains = "stanfit", slots = c("stanmodel" = "stantvamod
 #' @param object The StanTVA model object.
 #' @return The printed object.
 #' @examples
-#' \donttest{
+#' \dontrun{
 #' model <- stantva_model(locations = 4)
 #' show(model)
 #' }
@@ -1341,27 +1499,66 @@ setMethod("show", c(object="stantvamodel"), function(object) {
   invisible(object)
 })
 
-init_sampler <- function(model, pdata) {
-  mc <- if(inherits(model, "stantvamodel")) model@code else if(inherits(model, "stantvacode")) model else stop("`model` must be stantvamodel or stantvacode!")
+init_sampler <- function(model, pdata, seed = 0L) {
+  f <- sampling(as(model,"stanmodel"), pdata, chains = 1L, iter = 1L, refresh = 0L, init = "random", seed = seed, algorithm = "Fixed_param")
   function(chain_id = 1) {
-    if(is.null(pdata$X)) {
-      list(.p = 0L)
-    } else {
-      ret <- list(.p = 0L)
-      #ret$b <- double(ncol(pdata$X))
-      #ret$b[colnames(pdata$X) == "Intercept"] <- as.array(runif(sum(colnames(pdata$X) == "Intercept"), -0.2, 0.2))
-      rfs <- bind_rows(bind_rows(lapply(mc@config$formula, parse_formula))$random)
-      for(i in seq_len(nrow(rfs))) {
-        for(j in seq_len(mc@df[rfs$param[i]])) {
-          rf <- if(mc@dim[rfs$param[i]] > 1L && !rfs$custom[i]) paste0(rfs$group[i], "_", j) else rfs$group[i]
-          #ret[[paste0("r_",rf)]] <- diag(ncol(pdata[[paste0("Z_",rf)]]))
-          #ret[[paste0("s_",rf)]] <- as.array(if_else(colnames(pdata[[paste0("Z_",rf)]]) == "Intercept", 0.1, 0.01))
-          #message(paste0("N_", rfs$factor_txt[i]),",",paste0("Z_",rf))
-          ret[[paste0("w_",rf)]] <- matrix(0, nrow = pdata[[paste0("N_", rfs$factor_txt[i])]], ncol = ncol(pdata[[paste0("Z_",rf)]]))
+    init_rng <- get_rng(if(seed == 0L) 0L else seed + chain_id)
+    max_tries <- 1000L
+    target_tries <- 5L
+    valid_tries <- 0L
+    best_init <- list()
+    best_init_ll <- -Inf
+    for(try_no in seq_len(max_tries)) {
+      p <- list()
+      initializers <- Filter(function(x) startsWith(x,"init_"), names(model@initializers))
+      while(length(initializers) > 0L) {
+        for(fn in initializers) {
+          vn <- substr(fn,6,nchar(fn)-4)
+          z <- formals(model@initializers[[fn]])
+          skipInit <- FALSE
+          for(i in names(z)) {
+            if(i == "base_rng__") {
+              z[[i]] <- init_rng
+            } else if(i == "lp__") {
+              z[[i]] <- 0
+            } else if(i == "pstream__") {
+              z[[i]] <- get_stream()
+            } else if(i %in% names(p)) {
+              z[[i]] <- p[[i]]
+            } else if(i %in% names(pdata)) {
+              z[[i]] <- pdata[[i]]
+            } else {
+              skipInit <- TRUE
+              break
+            }
+          }
+          if(skipInit) next
+          p[[vn]] <- do.call(model@initializers[[fn]], as.list(z))
+          if(grepl("^b$|^(s|nw)_", vn)) p[[vn]] <- as.array(p[[vn]])
+          initializers <- setdiff(initializers, fn)
         }
       }
-      ret
+      init_lp <- tryCatch(log_prob(f, unconstrain_pars(f, p), gradient = TRUE), error = function(e) Inf)
+      if(is.finite(init_lp) && all(is.finite(attr(init_lp, "gradient")))) {
+        if(init_lp > best_init_ll) {
+          #message("Better proposal: ",init_lp," > ",best_init_ll)
+          valid_tries <- valid_tries + 1L
+          best_init <- p
+          best_init_ll <- init_lp
+          if(valid_tries >= target_tries) {
+            break
+          }
+        } else {
+          #message("Worse proposal: ",init_lp," ≤ ",best_init_ll)
+        }
+      }
     }
+    if(valid_tries == 0L) {
+      stop("Could not generate a single valid initial proposal in ",max_tries," attempt(s)!")
+    } else if(valid_tries < target_tries) {
+      warning("Could not generate a minimum of ",target_tries," valid initial proposal(s) in ", max_tries," attempt(s)!")
+    }
+    best_init
   }
 }
 
@@ -1392,11 +1589,12 @@ setGeneric("optimizing")
 #'@param data The data to which the model should be fitted, usually a \code{data.frame}.
 #'@param init How to initialize the individual chains, see \code{\link[rstan:sampling]{rstan::sampling()}}. Note that for \code{random}, any lower-level hierarchical (e.g., subject-level) parameters are initialized to zero.
 #'@param backend Which backend to use for fitting (default: \code{rstan})
+#'@param seed Seed for random number generation and chain initialization
 #'@param cpp_options Which options to pass to \code{stan_model()} for compiling the C++ code.
 #'@param ... Further arguments passed to the sampling handler of the specified backend.
 #'@return Returns a \code{stantva_fit} object, which inherits from \code{\link[rstan:stanfit]{stanfit}}, representing the fit of \code{object} to \code{data}.
 #'@export
-setMethod("sampling", c(object = "stantvamodel"), function(object, data,init = "random", ..., backend = c("rstan","cmdstanr","cmdstanr_mpi"), cpp_options = if(match.arg(backend) == "cmdstanr") list(stan_threads = object@code@config$parallel) else if(match.arg(backend) == "cmdstanr_mpi") list(CXX = "mpicxx", TBB_CXX_TYPE = "gcc", STAN_MPI = TRUE)) {
+setMethod("sampling", c(object = "stantvamodel"), function(object, data, init = "random", seed = sample.int(.Machine$integer.max, 1), ..., backend = c("rstan","cmdstanr","cmdstanr_mpi"), cpp_options = if(match.arg(backend) == "cmdstanr") list(stan_threads = object@code@config$parallel) else if(match.arg(backend) == "cmdstanr_mpi") list(CXX = "mpicxx", TBB_CXX_TYPE = "gcc", STAN_MPI = TRUE)) {
   if(object@code@config$locations != ncol(data$S)) stop("Cannot fit a StanTVA model compiled for ",object@code@config$locations," location(s) to a data set with ",ncol(data$S)," location(s)!")
   pdata <- prepare_data(data, object)
   formula_lhs <- attr(object@code@df, "formula_lhs")
@@ -1412,30 +1610,28 @@ setMethod("sampling", c(object = "stantvamodel"), function(object, data,init = "
   } else {
     pars <- setdiff(na.omit(pars), pars_to_exclude)
   }
-  if((missing(init) || identical(init, "random")) && !is.null(pdata$X)) {
-    init <- init_sampler(object, pdata)
-  } else if(missing(init)) {
-    init <- "random"
+  if(missing(init) || identical(init, "random")) {
+    init <- init_sampler(object, pdata, seed)
   }
   if(backend == "rstan") {
     if(length(pars) == 0 && isFALSE(include)) {
-      f <- callNextMethod(object, pdata, pars = NA, include = TRUE, init = init, ...)
+      f <- callNextMethod(object, pdata, init = init, seed = seed, ...)
     } else {
-      f <- callNextMethod(object, pdata, pars = pars, include = include, init = init, ...)
+      f <- callNextMethod(object, pdata, pars = pars, include = include, init = init, seed = seed, ...)
     }
     f@stanmodel <- object
     f <- as(f, "stantvafit")
     f@data <- pdata
   } else if(backend == "cmdstanr") {
     m <- cmdstanr::cmdstan_model(stan_file = cmdstanr::write_stan_file(object@code@code), include_paths = stantva_path(), cpp_options = cpp_options)
-    x <- m$sample(pdata, init = init, threads_per_chain = rstan_options("threads_per_chain"), save_warmup = 0L, ...)
+    x <- m$sample(pdata, init = init, threads_per_chain = rstan_options("threads_per_chain"), save_warmup = 0L, seed = seed, ...)
     for(fp in x$output_files()) {
       fix_cmdstanr_output(fp)
     }
     f <- stancsv2stantvafit(x$output_files(), data, object@code)
   } else if(backend == "cmdstanr_mpi") {
     m <- cmdstanr::cmdstan_model(stan_file = cmdstanr::write_stan_file(object@code@code), include_paths = stantva_path(), cpp_options = cpp_options)
-    x <- m$sample_mpi(pdata, init = init, save_warmup = 0L, ...)
+    x <- m$sample_mpi(pdata, init = init, save_warmup = 0L, seed = seed, ...)
     for(fp in x$output_files()) {
       fix_cmdstanr_output(fp)
     }
@@ -1449,16 +1645,17 @@ setMethod("sampling", c(object = "stantvamodel"), function(object, data,init = "
 #'@param object The StanTVA model object.
 #'@param data The data to which the model should be fitted, usually a \code{data.frame}.
 #'@param init How to initialize the individual chains, see \code{\link[rstan:optimizing]{rstan::optimizing()}}. Note that for \code{random}, any lower-level hierarchical (e.g., subject-level) parameters are initialized to zero.
+#'@param seed Seed for random number generation and chain initialization
 #'@param ... Further arguments passed to \code{\link[rstan:optimizing]{rstan::optimizing()}}.
 #'@return A list, representing the maximum-likelihood estimate, see \code{\link[rstan:optimizing]{rstan::optimizing()}}.
 #'@export
-setMethod("optimizing", c(object = "stantvamodel"), function(object, data, init, ...) {
+setMethod("optimizing", c(object = "stantvamodel"), function(object, data, init, seed = sample.int(.Machine$integer.max, 1), ...) {
   if(object@code@config$locations != ncol(data$S)) stop("Cannot fit a StanTVA model compiled for ",object@code@config$locations," location(s) to a data set with ",ncol(data$S)," location(s)!")
   formula_lhs <- attr(object@code@df, "formula_lhs")
   pdata <- prepare_data(data, object)
   pars <- NULL
   include <- TRUE
-  r <- callNextMethod(object, pdata, init = if(missing(init)) init_sampler(object, pdata) else init)
+  r <- callNextMethod(object, pdata, init = if(missing(init)) init_sampler(object, pdata, seed) else init, seed = seed)
   if(!is.null(r$par)) {
     original_names <- names(r$par)
     keep <- !grepl("^(theta|phi)\\[|^r_", original_names)
@@ -1477,7 +1674,7 @@ setMethod("optimizing", c(object = "stantvamodel"), function(object, data, init,
 #' @param object The StanTVA fit.
 #' @return The pointwise log likelihood.
 #' @examples
-#' \donttest{
+#' \dontrun{
 #' loglik <- logLik(model, data, params)
 #' loglik
 #' }
@@ -1496,6 +1693,7 @@ setMethod("logLik", "stantvafit", function(object) {
         we <- grepl(paste0("^(",paste0(p,collapse="|"),")\\["),f@sim$fnames_oi)
         f@sim$fnames_oi <- f@sim$fnames_oi[!we]
         f@par_dims <- f@par_dims[f@model_pars]
+        f@sim$dims_oi <- f@sim$dims_oi[f@model_pars]
         for(i in seq_along(f@sim$samples)) {
           we <- grepl(paste0("^(",paste0(p,collapse="|"),")\\["),names(f@sim$samples[[i]]))
           f@sim$samples[[i]] <- f@sim$samples[[i]][names(f@sim$samples[[i]])[!we]]
@@ -1512,7 +1710,7 @@ setMethod("logLik", "stantvafit", function(object) {
     substitute(
       {
         p <- if(!is.null(attr(fx@stanmodel@code@df,"formula_lhs"))) attr(fx@stanmodel@code@df,"formula_lhs")[2,] else c()
-        .strippars(fn, p)
+        .strippars(fn, c(p, Filter(function(x) startsWith(x, "nw_"), fx@model_pars)))
       },
       list(fx = as.name(f), fn = as.character(f))
     ),
@@ -1526,7 +1724,7 @@ setMethod("logLik", "stantvafit", function(object) {
 #' @param files The file names.
 #' @return The StanTVA fit object.
 #' @examples
-#' \donttest{
+#' \dontrun{
 #' fit <- read_stantva_fit(c("chain1.rds", "chain2.rds"))
 #' fit
 #' }
@@ -1567,7 +1765,7 @@ read_stantva_fit <- function(files) {
 #' @param ... Additional arguments passed to \code{\link[base:saveRDS]{saveRDS()}}.
 #' @return No return value, called for side effects.
 #' @examples
-#' \donttest{write_stantva_fit(fit, "fit.rds")}
+#' \dontrun{write_stantva_fit(fit, "fit.rds")}
 #' @export
 write_stantva_fit <- function(fit, file, ...) if(inherits(fit, "stantvafit")) saveRDS(fit, file, ...) else stop("`fit` must be a `stantvafit` object!")
 
@@ -1581,7 +1779,7 @@ alias.stantvafit <- function(object) {
 #' @param object The StanTVA fit object.
 #' @return A character vector of parameter aliases.
 #' @examples
-#' \donttest{
+#' \dontrun{
 #' al <- alias(fit)
 #' al
 #' }
@@ -1609,7 +1807,7 @@ fixef.stantvafit <- function(object) {
 #' @param object The StanTVA fit object.
 #' @return The fixed effects.
 #' @examples
-#' \donttest{
+#' \dontrun{
 #' fixed_effects <- fixef(fit)
 #' fixed_effects
 #' }
@@ -1663,7 +1861,7 @@ ranef.stantvafit <- function(object) {
 #' @param object The StanTVA fit object.
 #' @return The fixed effects.
 #' @examples
-#' \donttest{
+#' \dontrun{
 #' random_effects <- ranef(fit)
 #' random_effects
 #' }
@@ -1695,7 +1893,7 @@ coef.stanfit <- function(object) {
 #' @param object The StanTVA fit object.
 #' @return The model coefficients, grouped by random factors.
 #' @examples
-#' \donttest{
+#' \dontrun{
 #' fixef <- coef(fit)
 #' fixef
 #' }
@@ -1760,7 +1958,7 @@ predict.stantvafit <- function(object, newdata, variables = names(object@stanmod
 #' @param variables The names of the parameters to predict.
 #' @return The predictions.
 #' @examples
-#' \donttest{
+#' \dontrun{
 #' p <- predict(fit, variables = c("C","K"))
 #' colMeans(p$C)
 #' }
@@ -1779,7 +1977,7 @@ fitted.stantvafit <- function(object, variables = names(object@stanmodel@code@df
 #' @param variables The names of the parameters to retrieve.
 #' @return The fitted values.
 #' @examples
-#' \donttest{
+#' \dontrun{
 #' p <- fitted(fit, variables = c("C","K"))
 #' colMeans(p$C)
 #' }
@@ -1791,7 +1989,7 @@ setMethod("fitted", "stantvafit", fitted.stantvafit)
 #' @param data The TVA report data as a \code{data.frame}.
 #' @return The function returns a transmuted \code{data.frame}/\code{tibble} with columns \code{condition} (copied from \code{data}), \code{exposure} (copied from \code{data$T}), \code{n_items}, \code{n_targets}, \code{n_distractors}, and \code{score} (number of correctly reported items).
 #' @examples
-#' \donttest{tva_report(tva_recovery)}
+#' \dontrun{tva_report(tva_recovery)}
 #' @export
 tva_report <- function(data) {
   data %>% mutate(
@@ -1815,7 +2013,7 @@ setMethod("show", "stantvafit", function(object) print(object))
 #' @param ... Currently not used.
 #' @return Returns \code{x}. Usually called for its side effects (printing to the console).
 #' @examples
-#' \donttest{
+#' \dontrun{
 #' print(fit)
 #' }
 #'@export
@@ -2012,7 +2210,7 @@ translate_names <- function(model, data, names) {
 #'@param x The StanTVA fit.
 #'@return The list of parameter names and aliases.
 #'@examples
-#'\donttest{
+#'\dontrun{
 #'f <- read_stantva_fit("fit.rds")
 #'names(f)
 #'}
@@ -2027,7 +2225,7 @@ setMethod("names", "stantvafit", function(x) translate_names(x@stanmodel, x@data
 #'@param ... Additional arguments passed to \code{\link[rstan:extract]{rstan::extract()}}, e.g. \code{permuted} and \code{inc_warmup}.
 #'@return See \code{\link[rstan:extract]{rstan::extract()}} for details.
 #'@examples
-#'\donttest{
+#'\dontrun{
 #'f <- read_stantva_fit("fit.rds")
 #'extract(f, "C_Intercept")
 #'}
@@ -2047,7 +2245,7 @@ setMethod("extract", c(object="stantvafit"), function(object, pars, ...) {
 #'@param ... Additional arguments passed to \code{\link[rstan:summary,stanfit-method]{rstan::summary()}}, e.g. \code{probs} and \code{use_cache}.
 #'@return See \code{\link[rstan:summary,stanfit-method]{rstan::summary()}} for details.
 #'@examples
-#'\donttest{
+#'\dontrun{
 #'f <- read_stantva_fit("fit.rds")
 #'summary(f, "C_Intercept", probs = c(.025, .975))
 #'}
