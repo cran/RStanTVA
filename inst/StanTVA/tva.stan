@@ -66,6 +66,52 @@ array[,] int combinations(array[] int indices, int k) {
   }
 }
 
+real no_competition_logp(real t, vector t0_args,
+                         vector reported_rates, real unreported_rate) {
+  int nR = num_elements(reported_rates);
+
+  // With no reports, only the first finishing time matters.
+  // A total rate of zero means nothing can finish.
+  if (nR == 0) {
+    if (unreported_rate == 0) return 0.0;
+    return tva_t_lccdf(t | unreported_rate, t0_args);
+  }
+
+  // The constant-t0 model passes an empty vector and t = T - t0.
+  if (num_elements(t0_args) == 0) {
+    if (t <= 0) return negative_infinity();
+    real lp = -t * unreported_rate;
+    for (i in 1:nR)
+      lp += log1m_exp(-t * reported_rates[i]);
+    return lp;
+  }
+
+  // Random t0: expand the conditional product before averaging
+  // over the single threshold shared by the trial.
+  real log_even = negative_infinity();
+  real log_odd = negative_infinity();
+  array[nR] int reported = linspaced_int_array(nR, 1, nR);
+
+  for (k in 0:nR) {
+    int n_subsets = k == 0 ? 1 : choose(nR, k);
+    array[n_subsets, k] int subsets = combinations(reported, k);
+
+    for (j in 1:n_subsets) {
+      real rate = unreported_rate + sum(reported_rates[subsets[j, ]]);
+      real term = 0.0;  // At rate zero, the survival probability is 1.
+      if (rate > 0) term = tva_t_lccdf(t | rate, t0_args);
+
+      if (k % 2 == 0) log_even = log_sum_exp(log_even, term);
+      else log_odd = log_sum_exp(log_odd, term);
+    }
+  }
+
+  // If rounding erases the difference, this calculation cannot
+  // resolve the probability. Test how often this happens in practice.
+  if (log_even <= log_odd) return negative_infinity();
+  return log_diff_exp(log_even, log_odd);
+}
+
 // whole-report probability for R after total exposure time t
 real tvawpdf(data array[] int R, real t, vector t0_args, int K, vector v) {
   if(size(R) != size(v)) reject("R and v must have the same length (or number of columns)!");
@@ -75,63 +121,53 @@ real tvawpdf(data array[] int R, real t, vector t0_args, int K, vector v) {
   array[nR] int Rs = indices[:nR];
   array[nS-nR] int Us = indices[(nR+1):];
   //(Rs, Us) = sep_matches(R);
-  if(K == 0 && nR == 0) {
-    return 0.0;
-  } else if(t <= 0 && nR > 0) {
+  if(K < 0) return negative_infinity();
+  if(K == 0 || t <= 0) {
+    return nR == 0 ? 0.0 : negative_infinity();
+  } else if(K < nR /* && t > 0 && K > 0 */) {
     return negative_infinity();
-  } else if(t <= 0 && nR == 0) {
-    return 0.0;
-
-  } else if(K < nR) {
-    return negative_infinity();
-  } else if(0 == nR && K > 0) {
+  } else if(nR == 0 /* && t > 0 && K >= nR */) {
     return tva_t_lccdf(t | sum(v), t0_args);
-  } else if(0 < nR && nR < K && nR < nS && t > 0) {
-    real xp = negative_infinity();
-    real xm = negative_infinity();
-    for(k in 0:nR) {
-      int r = k == 0 ? 1 : choose(nR, k);
-      array[r,k] int PR = combinations(Rs, k);
-      for(l in 1:r) {
-        real vsum = sum(v[PR[l,]]) + sum(v[Us]);
-        if(k % 2 == 0) {
-          xp = log_sum_exp(xp, tva_t_lpdf(t | vsum, t0_args) - log_psi(t, vsum, t0_args));
-        } else {
-          xm = log_sum_exp(xm, tva_t_lpdf(t | vsum, t0_args) - log_psi(t, vsum, t0_args));
-        }
-      }
-    }
-    if(xm > xp) {
-      return negative_infinity();
-    }
-    return log_diff_exp(xp, xm);
-  } else if(0 < nR && (nR == K || nR == nS) && t > 0) {
-    array[nR] real ll2;
+  } else if(nR < K  /* && t >= 0 && 0 < nR <= K*/) { // || (nR == K && nR == nS) ???
+    // no competition
+    return no_competition_logp(t, t0_args, v[Rs], sum(v[Us]));
+    // after here, it is guaranteed that t >= 0 && nR = K < nS, so there is competition
+  } else if(nR == 1 && K == 1 /* t >= 0 && nR = K < nS */) {
+    // competition for the only one memory slot
+    real vsum = sum(v);
+    return log_psi(t, v[Rs[1]], t0_args) + tva_t_lcdf(t | vsum, t0_args) - log_psi(t, vsum, t0_args);
+  } else /*if(t >= 0 && 2 <= nR = K < nS)*/ {
+    // competition for the last memory slot between at least 2 items
+    int n = nR;
+    if(nR > 1) for(j in 2:nR) n *= 2; // n == nR * 2^(nR-2)
+    vector[n] xp;
+    vector[n] xm;
+    int ixp = 0;
+    int ixm = 0;
     for(j in 1:nR) {
       array[nR-1] int Rmi = append_array(Rs[:(j-1)], Rs[(j+1):]);
-      real xp = negative_infinity();
-      real xm = negative_infinity();
       for(k in 0:(nR-1)) {
         int r = k == 0 ? 1 : choose(nR-1, k);
         array[r,k] int PRmi = combinations(Rmi, k);
         for(l in 1:r) {
           real vsum = v[Rs[j]] + sum(v[PRmi[l,]]) + sum(v[Us]);
+          real log_term = v[Rs[j]] >= machine_precision() && vsum >= machine_precision() ? log_psi(t, v[Rs[j]], t0_args) + tva_t_lcdf(t | vsum, t0_args) - log_psi(t, vsum, t0_args) : negative_infinity();
           if(k % 2 == 0) {
-            xp = log_sum_exp(xp, tva_t_lcdf(t | vsum, t0_args) - log_psi(t, vsum, t0_args));
+            ixp += 1;
+            xp[ixp] = log_term;
           } else {
-            xm = log_sum_exp(xm, tva_t_lcdf(t | vsum, t0_args) - log_psi(t, vsum, t0_args));
+            ixm += 1;
+            xm[ixm] = log_term;
           }
         }
       }
-      if(xm > xp) {
-        return negative_infinity();
-      }
-      ll2[j] = log_psi(t, v[Rs[j]], t0_args) + log_diff_exp(xp, xm);
     }
-    return log_sum_exp(ll2);
-  } else {
+    real sxp = log_sum_exp(xp[:ixp]);
+    real sxm = log_sum_exp(xm[:ixm]);
+    return sxm >= sxp ? negative_infinity() : log_diff_exp(sxp, sxm);
+  }/* else {
     reject("Unspecified scenario (R=",R,",t=",t,",t0=",t0_args,",K=",K,",v=",v,")");
-  }
+  }*/
 }
 
 
@@ -331,5 +367,40 @@ array[] int tva_pr_rng(array[] int S, array[] int D, real t, vector t0_args, vec
 
 int tva_pr_score_rng(array[] int S, array[] int D, real t, vector t0_args, vector K_args, vector v) {
   return sum(tva_pr_rng(S, D, t, t0_args, K_args, v));
+}
+
+real exponential_median_lpdf(vector x, real median) {
+  return exponential_lpdf(x | log2() / median);
+}
+
+real exponential_median_rng(real median) {
+  return exponential_rng(log2() / median);
+}
+
+real half_cauchy_lpdf(vector x, real sigma) {
+  for(xi in x) if(xi < 0.0) return negative_infinity();
+  return cauchy_lpdf(x | 0.0, sigma) + log2();
+}
+
+real half_cauchy_rng(real sigma) {
+  return abs(cauchy_rng(0.0, sigma));
+}
+
+real half_student_t_lpdf(vector x, real nu, real sigma) {
+  for(xi in x) if(xi < 0.0) return negative_infinity();
+  return student_t_lpdf(x | nu, 0.0, sigma) + log2();
+}
+
+real half_student_t_rng(real nu, real sigma) {
+  return abs(student_t_rng(nu, 0.0, sigma));
+}
+
+real half_normal_lpdf(vector x, real sigma) {
+  for(xi in x) if(xi < 0.0) return negative_infinity();
+  return normal_lpdf(x | 0.0, sigma) + log2();
+}
+
+real half_normal_rng(real sigma) {
+  return abs(normal_rng(0.0, sigma));
 }
 

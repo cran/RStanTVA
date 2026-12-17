@@ -7,7 +7,8 @@
 #'@importFrom cli col_cyan col_magenta col_grey col_blue ansi_strwrap style_underline style_bold
 #'@importFrom tibble tibble
 #'@importFrom utils citation str combn packageName packageVersion
-#'@importFrom lme4 findbars subbars fixef ranef nobars
+#'@importFrom lme4 fixef ranef
+#'@importFrom reformulas findbars subbars nobars
 #'@importFrom brms prior set_prior
 #'@importFrom rlang .data .env
 #'
@@ -70,7 +71,7 @@ brms::prior
 #' path
 #'@export
 stantva_path <- function() {
-  file.path(find.package(packageName()), "StanTVA")
+  system.file("StanTVA", package = packageName(), mustWork = TRUE)
 }
 
 #' @title Read TVA data
@@ -78,6 +79,7 @@ stantva_path <- function() {
 #' @param file The file name.
 #' @param set The set of items.
 #' @param ... Additional arguments passed to \code{\link[readr:read_table]{read_table()}}.
+#' @param ignore_reported_distractors (logical) Whether reported distractors should be ignored, i.e., not be counted as reported items in \code{R} (default: \code{TRUE}).
 #' @return A TVA data object, which inherits from \code{data.frame}.
 #' @examples
 #' \dontrun{
@@ -85,14 +87,14 @@ stantva_path <- function() {
 #' data
 #' }
 #'@export
-read_tva_data <- function(file, set = LETTERS, ...) {
+read_tva_data <- function(file, set = LETTERS, ..., ignore_reported_distractors = TRUE) {
   if(inherits(file, "connection")) f <- file
   else f <- base::file(file, "rb")
   n <- as.integer(readLines(f, n = 1))
   dat <- read_table(f, col_names = c("condition", "exposure", "targets", "distractors", "report"), col_types = c("inccc"), n_max = n, na = character(), ...)
   if(n != nrow(dat)) warning("Expected ",n," trials but only read ",nrow(dat)," lines!")
   close(f)
-  dat %>% mutate(
+  ret <- dat %>% mutate(
     across(c(.data$targets, .data$distractors), ~do.call(rbind, strsplit(.x, "", TRUE) %>% lapply(function(x) if_else(x=="0",NA_character_,x)))),
     report = strsplit(if_else(.data$report == "-", "", .data$report), "", TRUE),
     S = (!is.na(.data$targets) | !is.na(.data$distractors))+0L,
@@ -102,6 +104,8 @@ read_tva_data <- function(file, set = LETTERS, ...) {
     E = vapply(seq_len(n()), function(i) sum(!.data$report[[i]] %in% .data$items[i,]), integer(1)),
     I = length(set)
   ) %>% select(.data$condition, .data$items, .data$report, .data$S, .data$D, T = .data$exposure, .data$R, .data$E, .data$I)
+  if(isTRUE(ignore_reported_distractors)) ret$R <- (ret$R & !ret$D) + 0L
+  ret
 }
 
 #' @title Write TVA data
@@ -372,7 +376,6 @@ parse_formula <- function(f) {
 #' @param K_mode The mode for the \eqn{K}{K} parameter.
 #' @param max_K The upper bound of \eqn{K}{K}.
 #' @param fixed Named vector or list of parameters that are not to be sampled/fitted but fixed to their respective values.
-#' @param parallel (logical) Whether to use parallel chains.
 #' @param save_log_lik (logical) Whether to save the log likelihood (needed for likelihood-based model comparison such as loo).
 #' @param priors The priors.
 #' @param sanity_checks (logical) Whether to perform sanity checks.
@@ -393,7 +396,6 @@ stantva_code <- function(
     K_mode = c("bernoulli", "free", "binomial", "betabinomial", "hypergeometric", "probit"),
     max_K = locations,
     fixed = NULL,
-    parallel = isTRUE(rstan_options("threads_per_chain") > 1L),
     save_log_lik = FALSE,
     priors = NULL,
     sanity_checks = TRUE,
@@ -532,22 +534,6 @@ stantva_code <- function(
     )
   }
 
-  parmap <- function(names = base::names(parameters)) {
-    names_theta <- Filter(function(name) !is.null(parameters[[name]]$class) && "theta" %in% parameters[[name]]$class, names)
-    names_phi <- Filter(function(name) !is.null(parameters[[name]]) && (is.null(parameters[[name]]$class) || "phi" %in% parameters[[name]]$class), names)
-    par_size_theta <- vapply(parameters[names_theta], function(item) if(is.null(item$dim)) 1L else as.integer(item$dim), integer(1))
-    par_offset_theta <- c(1L,1L+cumsum(par_size_theta[-length(par_size_theta)]))
-    par_size_phi <- vapply(parameters[names_phi], function(item) if(is.null(item$dim)) 1L else as.integer(item$dim), integer(1))
-    par_offset_phi <- c(1L,1L+cumsum(par_size_phi[-length(par_size_phi)]))
-    c(
-      sprintf("vector[%d] phi;", sum(par_size_phi)),
-      vapply(seq_along(names_phi), function(i) if(par_size_phi[i] == 1) sprintf("phi[%d] = %s;", par_offset_phi[i], names_phi[i]) else sprintf("phi[%d:%d] = %s;", par_offset_phi[i], par_offset_phi[i]+par_size_phi[i]-1L, names_phi[i]), character(1)),
-      sprintf("array[N] vector[%d] theta;", sum(par_size_theta)),
-      unlist(lapply(seq_along(names_theta), function(i) if(par_size_theta[i] == 1) sprintf("theta[:,%d] = to_array_1d(%s);", par_offset_theta[i], names_theta[i]) else sprintf("theta[:,%d] = to_array_1d(%s[,%d]);", seq.int(from = par_offset_theta[i], length.out = par_size_theta[i]), names_theta[i], seq_len(par_size_theta[i]))))
-      #vapply(seq_along(names_theta), function(i) if(par_size_theta[i] == 1) sprintf("theta[:,%d] = to_array_1d(%s);", par_offset_theta[i], names_theta[i]) else sprintf("theta[:,%d:%d] = to_vector_array(%s);", par_offset_theta[i], par_offset_theta[i]+par_size_theta[i]-1L, names_theta[i]), character(1))
-    )
-  }
-
   parremap <- function(names = base::names(parameters), names_back = names) {
     names_theta <- Filter(function(name) !is.null(parameters[[name]]$class) && "theta" %in% parameters[[name]]$class, names)
     names_phi <- Filter(function(name) !is.null(parameters[[name]]) && (is.null(parameters[[name]]$class) || "phi" %in% parameters[[name]]$class), names)
@@ -588,7 +574,7 @@ stantva_code <- function(
     )
   }
 
-  datsig <- function(names = base::names(mydata), names_back = names, types = TRUE, index = NULL) {
+  datsig <- function(names = base::names(mydata), names_back = names, types = TRUE, index = NULL, hierarchical = FALSE) {
     names_x_i <- Filter(function(name) !is.null(mydata[[name]]$class) && "x_i" %in% mydata[[name]]$class, names)
     names_x_r <- Filter(function(name) !is.null(mydata[[name]]$class) && "x_r" %in% mydata[[name]]$class, names)
     which_names_back_x_i <- na.omit(match(names_back, names_x_i))
@@ -598,8 +584,8 @@ stantva_code <- function(
     par_size_x_r <- vapply(mydata[names_x_r], function(item) if(is.null(item$dim)) 1L else as.integer(item$dim), integer(1))
     par_offset_x_r <- c(1L,1L+cumsum(par_size_x_r[-length(par_size_x_r)]))
     c(
-      vapply(which_names_back_x_i, function(i) if(isTRUE(types)) sprintf("data %s %s", mydata[[names_x_i[i]]]$rtype, names_x_i[i]) else if(!is.null(index)) sprintf("%s[%s]", names_x_i[i], index) else names_x_i[i], character(1)),
-      vapply(which_names_back_x_r, function(i) if(isTRUE(types)) sprintf("data %s %s", mydata[[names_x_r[i]]]$rtype, names_x_r[i]) else if(!is.null(index)) sprintf("%s[%s]", names_x_r[i], index) else names_x_r[i], character(1))
+      vapply(which_names_back_x_i, function(i) if(isTRUE(types)) sprintf("data %s %s", if(isTRUE(hierarchical)) mydata[[names_x_i[i]]]$htype else mydata[[names_x_i[i]]]$rtype, names_x_i[i]) else if(!is.null(index)) sprintf("%s[%s]", names_x_i[i], index) else names_x_i[i], character(1)),
+      vapply(which_names_back_x_r, function(i) if(isTRUE(types)) sprintf("data %s %s", if(isTRUE(hierarchical)) mydata[[names_x_r[i]]]$htype else mydata[[names_x_r[i]]]$rtype, names_x_r[i]) else if(!is.null(index)) sprintf("%s[%s]", names_x_r[i], index) else names_x_r[i], character(1))
     )
   }
 
@@ -655,7 +641,7 @@ stantva_code <- function(
     w_body <- sprintf("vector[%1$d] w = rep_vector(1.0/%1$d.0, %1$d);", locations)
   } else if(w_mode == "regions") {
     if(length(regions) == 0) stop("You must define regions if w_mode = 'regions'!")
-    add_param(name = "r", type = sprintf("simplex[%d]", length(regions)), ctype=sprintf("vector<lower=machine_precision()>[%d]", length(regions)), rtype = "vector", dim = length(regions), prior = ~lognormal(0,0.2))
+    add_param(name = "r", type = sprintf("simplex[%d]", length(regions)), ctype=sprintf("vector<lower=machine_precision()>[%d]", length(regions)), rtype = "vector", dim = length(regions))
     w_pars <- "r"
     w_body <- c(
       sprintf("vector[%1$d] w;", locations),
@@ -670,7 +656,7 @@ stantva_code <- function(
   } else if(w_mode == "locations") {
     w_pars <- "w"
     w_body <- NULL
-    add_param(name = "w", type = sprintf("simplex[%d]", locations), ctype=sprintf("vector<lower=machine_precision()>[%d]", locations), rtype ="vector", dim = locations, prior = ~lognormal(0,1))
+    add_param(name = "w", type = sprintf("simplex[%d]", locations), ctype=sprintf("vector<lower=machine_precision()>[%d]", locations), rtype ="vector", dim = locations)
     for(i in seq_along(regions)) {
       #add_code(
       #  "generated quantities",
@@ -686,7 +672,7 @@ stantva_code <- function(
     K_args <- "[K]'"
   } else if(K_mode == "free") {
     add_code("functions", includeFile("freeK.stan"))
-    add_param(name = "pK", class = c("phi","K"), type = sprintf("simplex[%d]", max_K+1L), ctype=sprintf("vector[%d]", max_K+1L), rtype="vector", dim = max_K+1L, prior = ~lognormal(0,1))
+    add_param(name = "pK", class = c("phi","K"), type = sprintf("simplex[%d]", max_K+1L), ctype=sprintf("vector[%d]", max_K+1L), rtype="vector", dim = max_K+1L)
     #add_code("generated quantities", paste0("real mK = ",paste(sprintf("%d * pK[%d]", seq_len(locations), seq_len(locations)+1L), collapse=" + "),";"));
     K_args <- "pK"
   } else if(K_mode == "betabinomial") {
@@ -746,7 +732,7 @@ stantva_code <- function(
     t0_args <- "[1/mu0]'"
   }
 
-  add_data(name = "nS", type = "array[N] int", ctype = "int", rtype="int", class="x_i", transformed = TRUE)
+  add_data(name = "nS", type = "array[N] int", ctype = "int", rtype="int", htype = "array[] int", class="x_i", transformed = TRUE)
   add_code(
     "transformed data",
     "for(i in 1:N) nS[i] = sum(S[i,]);",
@@ -755,9 +741,9 @@ stantva_code <- function(
 
 
 
-  add_data(name = "T", class="x_r", type = "array[N] real<lower=0>", ctype = "real", rtype="real")
-  add_data(name = "S", class="x_i", type = sprintf("array[N,%d] int<lower=0,upper=1>", locations), ctype = sprintf("array[%d] int", locations), rtype="array[] int", dim = locations)
-  add_data(name = "R", class="x_i", type = sprintf("array[N,%d] int<lower=0,upper=1>", locations), ctype = sprintf("array[%d] int", locations), rtype="array[] int", dim = locations)
+  add_data(name = "T", class="x_r", type = "array[N] real<lower=0>", htype = "array[] real", ctype = "real", rtype="real")
+  add_data(name = "S", class="x_i", type = sprintf("array[N,%d] int<lower=0,upper=1>", locations), htype = "array[,] int", ctype = sprintf("array[%d] int", locations), rtype="array[] int", dim = locations)
+  add_data(name = "R", class="x_i", type = sprintf("array[N,%d] int<lower=0,upper=1>", locations), htype = "array[,] int", ctype = sprintf("array[%d] int", locations), rtype="array[] int", dim = locations)
 
 
   if(task == "wr") {
@@ -767,33 +753,12 @@ stantva_code <- function(
       w_body,
       s_body,
       "array[nS] int Ss = get_matches(S);",
-      "vector[nS] v = s[Ss] .* w[Ss] / sum(w[Ss]);",
+      "vector[nS] v = s[Ss] .* w[Ss] / sum(w[Ss]) / 1000.0;",
       "for(i in 1:nS) if(v[i] < machine_precision()) v[i] = machine_precision();",
-      "return v/1000.0;"
+      "return v;"
     )
     l_data <- union(c("S","R","T","nS"), v_data)
     l_pars <- c(v_pars, if(!is.null(parameters$t0))"t0",Filter(function(p) any(c("t0","K") %in% parameters[[p]]$class), names(parameters)))
-    l_body <- c(
-      sprintf("vector[nS] v = calculate_v(%s);", paste(c(datsig(names_back = v_data, types = FALSE), parsig(v_pars, types = FALSE)), collapse=", ")),
-      sprintf("log_lik = tva_wr_log(R, S, %s, %s, %s, v);", if(is.null(parameters$t0)) "T" else "T - t0", t0_args, K_args)
-    )
-    p_data <- setdiff(l_data, "R")
-    p_pars <- l_pars
-    p_body <- c(
-      sprintf("vector[%d] p;", locations+1),
-      sprintf("for(i in 0:%d) {", locations-1L),
-      sprintf("\tvector[nS] v = calculate_v(%s);", paste(c(datsig(names_back = v_data, types = FALSE), parsig(v_pars, types = FALSE)), collapse=", ")),
-      sprintf("\tp[i+1] = exp(tva_wr_score_log(i, S, %s, %s, %s, v));", if(is.null(parameters$t0)) "T" else "T - t0", t0_args, K_args),
-      "}",
-      sprintf("p[%d] = 1.0 - sum(p[:%d]);", locations+1, locations),
-      "return p;"
-    )
-    s_data <- p_data
-    s_pars <- p_pars
-    s_body <- c(
-      sprintf("vector[nS] v = calculate_v(%s);", paste(c(datsig(names_back = v_data, types = FALSE), parsig(v_pars, types = FALSE)), collapse=", ")),
-      sprintf("return tva_wr_rng(S, %s, %s, %s, v);", if(is.null(parameters$t0)) "T" else "T - t0", t0_args, K_args)
-    )
   } else if(task == "pr") {
     v_data <- c("nS","S","D")
     v_pars <- c(w_pars,s_pars,"alpha")
@@ -803,45 +768,19 @@ stantva_code <- function(
       "array[nS] int Ss = get_matches(S);",
       sprintf("vector[%d] w_alpha = w;", locations),
       sprintf("for(i in 1:%d) if(D[i]) w_alpha[i] *= alpha;", locations),
-      "vector[nS] v = s[Ss] .* w_alpha[Ss] / sum(w_alpha[Ss]);",
+      "vector[nS] v = s[Ss] .* w_alpha[Ss] / sum(w_alpha[Ss]) / 1000.0;",
       "for(i in 1:nS) if(v[i] < machine_precision()) v[i] = machine_precision();",
-      "return v/1000.0;"
+      "return v;"
     )
-    add_data(name = "D", class="x_i", type = sprintf("array[N,%d] int<lower=0,upper=1>", locations), ctype=sprintf("array[%d] int", locations), rtype="array[] int", dim = locations)
+    add_data(name = "D", class="x_i", type = sprintf("array[N,%d] int<lower=0,upper=1>", locations), htype = "array[,] int", ctype=sprintf("array[%d] int", locations), rtype="array[] int", dim = locations)
     add_param(name = "alpha", type = "real<lower=machine_precision()>", ctype = "real", rtype="real", prior = ~lognormal(-0.4,0.6))
     l_data <- union(c("S","D","R","T"), v_data)
     l_pars <- c(v_pars,if(!is.null(parameters$t0))"t0",Filter(function(p) any(c("t0","K") %in% parameters[[p]]$class), names(parameters)))
-    l_body <- c(
-      sprintf("vector[nS] v = calculate_v(%s);", paste(c(datsig(names_back = v_data, types = FALSE), parsig(v_pars, types = FALSE)), collapse=", ")),
-      sprintf("log_lik = tva_pr_log(R, S, D, %s, %s, %s, v);", if(is.null(parameters$t0)) "T" else "T - t0", t0_args, K_args)
-    )
-    p_data <- setdiff(l_data, "R")
-    p_pars <- l_pars
-    p_body <- c(
-      sprintf("vector[%d] p;", locations+1),
-      sprintf("for(i in 0:%d) {", locations-1),
-      sprintf("\tvector[nS] v = calculate_v(%s);", paste(c(datsig(names_back = v_data, types = FALSE), parsig(v_pars, types = FALSE)), collapse=", ")),
-      sprintf("\tp[i+1] = exp(tva_pr_score_log(i, S, D, %s, %s, %s, v));", if(is.null(parameters$t0)) "T" else "T - t0", t0_args, K_args),
-      "}",
-      sprintf("p[%d] = 1.0 - sum(p[:%d]);", locations+1, locations),
-      "return p;"
-    )
-    s_data <- p_data
-    s_pars <- p_pars
-    s_body <- c(
-      sprintf("vector[nS] v = calculate_v(%s);", paste(c(datsig(names_back = v_data, types = FALSE), parsig(v_pars, types = FALSE)), collapse=", ")),
-      sprintf("return tva_pr_rng(S, D, %s, %s, %s, v);", if(is.null(parameters$t0)) "T" else "T - t0", t0_args, K_args)
-    )
   }
 
-  if(isTRUE(debug_neginf_loglik)) {
-    l_data <- c(l_data, "trial_no")
-    add_data(name = "trial_no", class="x_i", type = "array[N] int", ctype="int", rtype="int", dim = 1, transformed = TRUE)
-    add_code(
-      "transformed data",
-      "trial_no = linspaced_int_array(N, 1, N);"
-    )
-  }
+  trial_rates <- sprintf("vector[nS] v = calculate_v(%s);", paste(c(datsig(names_back = v_data, types = FALSE), parsig(v_pars, types = FALSE)), collapse = ", "))
+  trial_args <- paste(c("S", if(task == "pr") "D", if(is.null(parameters$t0)) "T" else "T - t0", t0_args, K_args, "v"), collapse = ", ")
+  l_body <- c(trial_rates, sprintf("log_lik = tva_%s_log(R, %s);", task, trial_args))
 
   add_code(
     "functions",
@@ -853,7 +792,7 @@ stantva_code <- function(
   # default parameter-unspecific priors
   default_priors <- prior("gamma(2.0,8.0)", "sd") +
     prior("gamma(2.0,5.0)", "sd", coef = "Intercept") +
-    prior("lkj_corr(1.0)", "cor") +
+    prior("lkj_corr_cholesky(1.0)", "cor") +
     prior("normal(0.0,5.0)") +
     prior("normal(0.0,10.0)", coef = "Intercept")
 
@@ -879,7 +818,7 @@ stantva_code <- function(
 
 
   if(nrow(hierarchical_config) > 0L) {
-    all_params <- hierarchical_config %>% rename(name = .data$param) %>% mutate(dim = vapply(name, function(x) if(!is.null(parameters[[x]]$dim)) as.integer(parameters[[x]]$dim) else 1L, integer(1)), fdim = vapply(name, function(x) if(grepl("^simplex", parameters[[x]]$type)) as.integer(parameters[[x]]$dim)-1L else if(!is.null(parameters[[x]]$dim)) as.integer(parameters[[x]]$dim) else 1L, integer(1)))
+    all_params <- hierarchical_config %>% rename(name = "param") %>% mutate(dim = vapply(name, function(x) if(!is.null(parameters[[x]]$dim)) as.integer(parameters[[x]]$dim) else 1L, integer(1)), fdim = vapply(name, function(x) if(grepl("^simplex", parameters[[x]]$type)) as.integer(parameters[[x]]$dim)-1L else if(!is.null(parameters[[x]]$dim)) as.integer(parameters[[x]]$dim) else 1L, integer(1)))
     for(i in seq_len(nrow(all_params))) {
       if(all_params$dim[i] > 1L) {
         is_custom <- !is.null(all_params$random[[i]]$custom) && all_params$random[[i]]$custom
@@ -920,7 +859,6 @@ stantva_code <- function(
       sprintf("int M_%s = %s;", all_random_params$group, all_random_params$M_var),
       sprintf("array[N_%1$s] int<lower=0> Ntrials_by_%1$s = rep_array(0, N_%1$s);", clean_name(all_random_factors)),
       sprintf("array[N_%1$s,N] int<lower=0> trials_by_%1$s = rep_array(0, N_%1$s, N);", clean_name(all_random_factors)),
-      sprintf("matrix[N_%1$s,N_%1$s-1] Q_%1$s = sum_to_zero_basis(N_%1$s);", clean_name(all_random_factors)),
       if(length(all_random_factors) > 0) "for(i in 1:N) {",
       sprintf("\tNtrials_by_%1$s[%1$s[i]] += 1;", clean_name(all_random_factors)),
       sprintf("\ttrials_by_%1$s[%1$s[i],Ntrials_by_%1$s[%1$s[i]]] = i;", clean_name(all_random_factors)),
@@ -930,71 +868,16 @@ stantva_code <- function(
       "parameters",
       "vector[M] b;",
       sprintf("vector<lower=machine_precision()>[M_%1$s] s_%1$s;", all_random_params$group),
-      sprintf("array[M_%1$s] unit_vector[N_%2$s-1] nw_%1$s;", all_random_params$group, all_random_params$factor_txt)
+      sprintf("matrix[N_%2$s,M_%1$s] q_%1$s;", all_random_params$group, all_random_params$factor_txt),
+      sprintf("cholesky_factor_corr[M_%1$s] L_%1$s;", all_random_params$group)
     )
     add_code(
       "transformed parameters",
-      sprintf("matrix[N_%2$s,M_%1$s] w_%1$s;", all_random_params$group, all_random_params$factor_txt),
-      sprintf("for(i in 1:M_%1$s) w_%1$s[:,i] = (Q_%2$s * nw_%1$s[i]) * sqrt(N_%2$s - 1) * s_%1$s[i];", all_random_params$group, all_random_params$factor_txt),
-      sprintf("matrix[M_%1$s,M_%1$s] r_%1$s = sample_covariance(w_%1$s) ./ tcrossprod(to_matrix(s_%1$s));", all_random_params$group)
+      sprintf("matrix[N_%2$s,M_%1$s] w_%1$s = q_%1$s * diag_pre_multiply(s_%1$s, L_%1$s)';", all_random_params$group, all_random_params$factor_txt)
     )
     add_code(
-      "transformed parameters",
-      unlist(lapply(seq_len(nrow(all_params)), function(i) {
-        if(all_params$dim[i] == 1) {
-          sprintf("vector%2$s[N] %1$s;", all_params$name[i], gsub("^[^<>]*(<.*>)?[^<>]*$","\\1",parameters[[all_params$name[i]]]$type))
-        } else if(grepl("^simplex",parameters[[all_params$name[i]]]$type)) {
-          sprintf("matrix<lower=machine_precision(),upper=1.0-machine_precision()>[N,%2$d] %1$s;", all_params$name[i], all_params$dim[i])
-        } else {
-          sprintf("matrix%3$s[N,%2$d] %1$s;", all_params$name[i], all_params$dim[i], gsub("^[^<>]*(<.*>)?[^<>]*$","\\1",parameters[[all_params$name[i]]]$type))
-        }
-      })),
-      "{",
-      paste0("\t",
-             c(
-               unlist(lapply(seq_len(nrow(all_params)), function(i) {
-                 if(all_params$dim[i] == 1) {
-                   sprintf("%1$s = X[,map_%1$s] * b[map_%1$s];", all_params$name[i])
-                 } else {
-                   sprintf("%2$s[,%1$d] = X[,map_%2$s_%1$d] * b[map_%2$s_%1$d];", seq_len(all_params$fdim[i]), all_params$name[i])
-                 }
-               })),
-               unlist(lapply(all_random_factors, function(rf) {
-                 j <- which(all_random_effects$factor_txt == rf)
-                 c(
-                   sprintf("for(i in 1:N_%s) {", clean_name(rf)),
-                   sprintf("\tarray[Ntrials_by_%1$s[i]] int j = trials_by_%1$s[i,:Ntrials_by_%1$s[i]];", clean_name(rf)),
-                   #sprintf("\tmatrix[Ntrials_by_%1$s[i],M_%2$s] Z_%2$s_i = Z_%2$s[j,:];", clean_name(rf), unique(all_random_effects$group[j])),
-                   #sprintf("\tvector[M_%1$s] z_%1$s_i = w_%1$s[i,:];", unique(all_random_effects$group[j])),
-                   unlist(
-                     lapply(j, function(i) {
-                       k <- match(all_random_effects$param[i], all_params$name)
-                       if(all_params$dim[k] == 1L) {
-                         sprintf("\t%1$s[j] += Z_%2$s[j,map_%1$s_%2$s] * w_%2$s[i,map_%1$s_%2$s]';", all_random_effects$param[i], all_random_effects$group[i])
-                       } else {
-                         sprintf("\t%1$s[j,%3$d] += Z_%2$s[j,map_%1$s_%3$d_%2$s] * w_%2$s[i,map_%1$s_%3$d_%2$s]';", all_random_effects$param[i], all_random_effects$group[i], all_random_effects$index[i])
-                       }
-                     })
-                   ),
-                   "}"
-                 )
-               })),
-               unlist(lapply(which(all_params$link_name != "identity"), function(i) if(all_params$fdim[i] < all_params$dim[i]) sprintf("%1$s[,:%2$d] = %3$s;", all_params$name[i], all_params$fdim[i], sprintf(all_params$stan_inverse_link[i], sprintf("%s[,:%d]", all_params$name[i], all_params$fdim[i]))) else sprintf("%1$s = %2$s;", all_params$name[i], sprintf(all_params$stan_inverse_link[i], all_params$name[i])))),
-               unlist(lapply(which(all_params$fdim < all_params$dim), function(i) c(sprintf("%1$s[,%2$d] = 1.0 / (1.0 + %3$s);", all_params$name[i], all_params$dim[i], paste(sprintf("%s[,%d]", all_params$name[i], seq_len(all_params$fdim[i])), collapse = " + ")), sprintf("%1$s[,%3$d] .*= %1$s[,%2$d];", all_params$name[i], all_params$dim[i], seq_len(all_params$fdim[i])))))
-             )
-      ),
-      "}",
-      unlist(lapply(seq_len(nrow(all_params)), function(i) {
-        if(all_params$dim[i] == 1) {
-          sprintf("for(i in 1:N) if(is_nan(%1$s[i]) || is_inf(%1$s[i])) reject(\"Rejecting proposal because %1$s[\",i,\"] = \",%1$s[i],\" !\");", all_params$name[i])
-        } else {
-          sprintf("for(i in 1:N) for(j in 1:cols(%1$s)) if(is_nan(%1$s[i,j]) || is_inf(%1$s[i,j])) reject(\"Rejecting proposal because %1$s[\",i,\",\",j,\"] = \",%1$s[i,j],\" !\");", all_params$name[i])
-        }
-      }))
-    )
-    add_code(
-      "transformed data",
-      sprintf("vector[M_%1$s] mu_w_%1$s = rep_vector(0.0, M_%1$s);", all_random_params$group)
+      "generated quantities",
+      sprintf("corr_matrix[M_%1$s] r_%1$s = multiply_lower_tri_self_transpose(L_%1$s);", all_random_params$group)
     )
 
 
@@ -1026,7 +909,7 @@ stantva_code <- function(
             sprintf("if(int_%1$s_%2$s) {", name, gr),
             sprintf("\t%2$s ~ %1$s;", prior_slope, if(parameters[[name]]$hierarchical$dim == 1L) sprintf("s_%2$s[map_%1$s_%2$s[:(int_%1$s_%2$s-1)]]", name, gr) else sprintf("s_%2$s[map_%1$s_%3$d_%2$s[:(int_%1$s_%2$s-1)]]", name, gr, index)),
             sprintf("\t%2$s ~ %1$s;", prior_slope, if(parameters[[name]]$hierarchical$dim == 1L) sprintf("s_%2$s[map_%1$s_%2$s[(int_%1$s_%2$s+1):]]", name, gr) else sprintf("s_%2$s[map_%1$s_%3$d_%2$s[(int_%1$s_%2$s+1):]]", name, gr, index)),
-            sprintf("\t%2$s ~ %1$s;", prior_intercept, if(parameters[[name]]$hierarchical$dim == 1L) sprintf("s_%2$s[map_%1$s_%2$s[int_%1$s_%2$s]]", name, gr) else sprintf("s_%2$s[map_%1$s_%3$d_%2$s[int_%1$s_%2$s]]", name, gr, index)),
+            sprintf("\t%2$s ~ %1$s;", prior_intercept, if(parameters[[name]]$hierarchical$dim == 1L) sprintf("s_%2$s[map_%1$s_%2$s[int_%1$s_%2$s:int_%1$s_%2$s]]", name, gr) else sprintf("s_%2$s[map_%1$s_%3$d_%2$s[int_%1$s_%2$s:int_%1$s_%2$s]]", name, gr, index)),
             "} else {",
             sprintf("\t%2$s ~ %1$s;", prior_slope, if(parameters[[name]]$hierarchical$dim == 1L) sprintf("s_%2$s[map_%1$s_%2$s]", name, gr) else sprintf("s_%2$s[map_%1$s_%3$d_%2$s]", name, gr, index)),
             "}"
@@ -1047,7 +930,7 @@ stantva_code <- function(
           eval_prior,
           sprintf("// no prior for %s random slopes (group: %s)", name, gr),
           sprintf("if(int_%1$s_%2$s) {", name, gr),
-          sprintf("\t%2$s ~ %1$s;", prior_intercept, if(parameters[[name]]$hierarchical$dim == 1L) sprintf("s_%2$s[map_%1$s_%2$s[int_%1$s_%2$s]]", name, gr) else sprintf("s_%2$s[map_%1$s_%3$d_%2$s[int_%1$s_%2$s]]", name, gr, index)),
+          sprintf("\t%2$s ~ %1$s;", prior_intercept, if(parameters[[name]]$hierarchical$dim == 1L) sprintf("s_%2$s[map_%1$s_%2$s[int_%1$s_%2$s:int_%1$s_%2$s]]", name, gr) else sprintf("s_%2$s[map_%1$s_%3$d_%2$s[int_%1$s_%2$s:int_%1$s_%2$s]]", name, gr, index)),
           "}"
         )
         sd_prior[[gr]] <- c(
@@ -1097,9 +980,9 @@ stantva_code <- function(
       p_r <- get_prior(priors, "cor", group = all_random_params$group[i])
       eval_prior <- c(
         eval_prior,
+        sprintf("to_vector(q_%1$s) ~ std_normal();", all_random_params$group[i]),
         sprintf("if(M_%s > 1) {", all_random_params$group[i]),
-        if(is.null(p_r)) sprintf("\t// no prior for %s random effects correlations", all_random_params$group[i]) else  sprintf("\tr_%1$s ~ %2$s;", all_random_params$group[i], p_r),
-        #sprintf("\tw_%1$s ~ multi_normal(mu_w_%1$s, quad_form(r_%1$s, to_matrix(s_%1$s)));", all_random_params$group[i]),
+        if(is.null(p_r)) sprintf("\t// no prior for %s random effects correlations", all_random_params$group[i]) else  sprintf("\tL_%1$s ~ %2$s;", all_random_params$group[i], p_r),
         #"} else {",
         #sprintf("\tw_%1$s[,1] ~ normal(0.0, s_%1$s[1]);", all_random_params$group[i]),
         "}"
@@ -1107,37 +990,106 @@ stantva_code <- function(
 
       global_prior <- c(
         global_prior,
-        #sprintf("matrix init_r_%1$s_rng(vector s_%1$s) { return %2$s; }", all_random_params$group[i], add_rng(p_r,pre=sprintf("size(s_%s),",all_random_params$group[i]))),
+        sprintf("matrix init_L_%1$s_rng(vector s_%1$s) { return %2$s; }", all_random_params$group[i], add_rng(p_r,pre=sprintf("size(s_%s),",all_random_params$group[i]))),
         #sprintf("matrix init_w_%1$s_rng(int N_%2$s, matrix r_%1$s, vector s_%1$s) { matrix[N_%2$s, size(s_%1$s)] w_%1$s = rep_matrix(0.0, N_%2$s, size(s_%1$s)); for(i in 1:N_%2$s) w_%1$s[i,:] = to_row_vector(multi_normal_rng(rep_vector(0.0, size(s_%1$s)), quad_form(r_%1$s, to_matrix(s_%1$s)))); return w_%1$s; }", all_random_params$group[i], all_random_params$factor_txt[i])
         #sprintf("matrix init_w_%1$s_rng(int N_%2$s, matrix r_%1$s, vector s_%1$s) { return rep_matrix(0.0, N_%2$s, size(s_%1$s)); }", all_random_params$group[i], all_random_params$factor_txt[i])
-        sprintf("matrix init_nw_%1$s_rng(int N_%2$s, vector s_%1$s) { matrix[size(s_%1$s),N_%2$s-1] ret; for(i in 1:rows(ret)) { for(j in 1:cols(ret)) ret[i,j]=std_normal_rng(); ret[i,:] /= norm2(ret[i,:]); } return ret; }", all_random_params$group[i], all_random_params$factor_txt[i])
+        #sprintf("matrix init_nw_%1$s_rng(int N_%2$s, vector s_%1$s) { matrix[size(s_%1$s),N_%2$s-1] ret; for(i in 1:rows(ret)) { for(j in 1:cols(ret)) ret[i,j]=std_normal_rng(); ret[i,:] /= norm2(ret[i,:]); } return ret; }", all_random_params$group[i], all_random_params$factor_txt[i])
+        sprintf("matrix init_q_%1$s_rng(int N_%2$s, vector s_%1$s) { matrix[N_%2$s,size(s_%1$s)] ret; for(i in 1:rows(ret)) for(j in 1:cols(ret)) ret[i,j]=std_normal_rng(); return ret; }", all_random_params$group[i], all_random_params$factor_txt[i])
       )
-
     }
+
 
   }
 
 
-  ##
 
-
-
+  predict_sig <- paste(c(datsig(names_back = setdiff(l_data, "R")), parsig(l_pars)), collapse = ", ")
   add_code(
     "functions",
     paste0("real log_lik_single(",paste(c(datsig(names_back = l_data), parsig(l_pars)), collapse = ", "),") {"),
     paste0("\t", c("real log_lik;", l_body, if(isTRUE(debug_neginf_loglik)) sprintf("if(log_lik == negative_infinity()) print(\"logLik(%s|%s) = -inf !\");", paste0(sprintf("%1$s=\",%1$s,\"",datsig(names_back = l_data, types = FALSE)),collapse=","), paste0(sprintf("%1$s=\",%1$s,\"",parsig(l_pars, types = FALSE)),collapse=",")), "return log_lik;")),
+    "}",
+    sprintf("real score_log_single(data int score, %s) {", predict_sig),
+    paste0("\t", trial_rates),
+    sprintf("\treturn tva_%s_score_log(score, %s);", task, trial_args),
+    "}",
+    sprintf("array[] int response_single_rng(%s) {", predict_sig),
+    paste0("\t", trial_rates),
+    sprintf("\treturn tva_%s_rng(%s);", task, trial_args),
     "}"
   )
 
 
-  if(isTRUE(parallel)) {
-    add_code(
-      "functions",
-      "vector log_lik_rect(vector phi, vector theta, data array[] real x_r, data array[] int x_i) {",
-      paste0("\treturn [log_lik_single(",paste(c(datremap(names_back = l_data), parremap(l_pars)),collapse=", "),")]';"),
-      "}"
-    )
+  gl_pars <- Filter(function(name) is.null(parameters[[name]]$hierarchical), l_pars)
+
+  r_sig <- c(datsig(names_back = l_data, types = TRUE, hierarchical = TRUE), parsig(gl_pars, types = TRUE))
+  r_call <- c(datsig(names_back = l_data, types = FALSE), parsig(gl_pars, types = FALSE))
+  par_calc <- character()
+  if(nrow(hierarchical_config) > 0L) {
+    r_sig <- c(r_sig, "matrix X", "vector b")
+    r_call <- c(r_call, "X", "b")
+    for(name in names(parameters)) {
+      if(!is.null(parameters[[name]]$hierarchical)) {
+        if(parameters[[name]]$hierarchical$dim == 1L) {
+          r_sig <- c(r_sig, sprintf("array[] int map_%s", name))
+          r_call <- c(r_call, sprintf("map_%s", name))
+        }else {
+          r_sig <- c(r_sig, sprintf("array[] int map_%s_%d", name, seq_len(parameters[[name]]$hierarchical$fdim)))
+          r_call <- c(r_call, sprintf("map_%s_%d", name, seq_len(parameters[[name]]$hierarchical$fdim)))
+        }
+      }
+    }
+    if(nrow(all_random_params) > 0L) {
+      r_sig <- c(r_sig, sprintf("int N_%s", all_random_factors), sprintf("array[] int %s", all_random_factors), sprintf("matrix Z_%1$s", all_random_params$group), sprintf("matrix w_%1$s", all_random_params$group))
+      r_call <- c(r_call, sprintf("N_%s", all_random_factors), all_random_factors, sprintf("Z_%1$s", all_random_params$group), sprintf("w_%1$s", all_random_params$group))
+      for(i in seq_len(nrow(all_random_effects))) {
+        name <- all_random_effects$param[i]
+        gr <- all_random_effects$group[i]
+        if(parameters[[name]]$hierarchical$dim == 1L) {
+          r_sig <- c(r_sig, sprintf("array[] int map_%1$s_%2$s", name, gr))
+          r_call <- c(r_call, sprintf("map_%1$s_%2$s", name, gr))
+        } else {
+          r_sig <- c(r_sig, sprintf("array[] int map_%1$s_%3$d_%2$s", name, gr, seq_len(parameters[[name]]$hierarchical$fdim)))
+          r_call <- c(r_call, sprintf("map_%1$s_%3$d_%2$s", name, gr, seq_len(parameters[[name]]$hierarchical$fdim)))
+        }
+      }
+    }
+    for(i in seq_len(nrow(all_params))) {
+      if(all_params$dim[i] == 1) {
+        par_calc <- c(par_calc, sprintf("vector[size(ix)] %1$s;", all_params$name[i]))
+      } else if(grepl("^simplex",parameters[[all_params$name[i]]]$type)) {
+        par_calc <- c(par_calc, sprintf("matrix[size(ix),%2$d] %1$s;", all_params$name[i], all_params$dim[i]))
+      } else {
+        par_calc <- c(par_calc, sprintf("matrix[size(ix),%2$d] %1$s;", all_params$name[i], all_params$dim[i]))
+      }
+      if(all_params$dim[i] == 1) {
+        par_calc <- c(par_calc, sprintf("%1$s = X[ix,map_%1$s] * b[map_%1$s];", all_params$name[i]))
+        if(nrow(all_random_effects) > 0L) for(j in which(all_random_effects$param == all_params$name[i])){
+          par_calc <- c(par_calc, sprintf("%1$s += rows_dot_product(Z_%2$s[ix,map_%1$s_%2$s], w_%2$s[%3$s[ix],map_%1$s_%2$s]);", all_random_effects$param[j], all_random_effects$group[j], all_random_effects$factor_txt[j]))
+        }
+      } else {
+        par_calc <- c(par_calc, sprintf("%2$s[,%1$d] = X[ix,map_%2$s_%1$d] * b[map_%2$s_%1$d];", seq_len(all_params$fdim[i]), all_params$name[i]))
+        if(nrow(all_random_effects) > 0L) for(j in which(all_random_effects$param == all_params$name[i])){
+          par_calc <- c(par_calc, sprintf("%1$s[,%4$d] += rows_dot_product(Z_%2$s[ix,map_%1$s_%4$d_%2$s], w_%2$s[%3$s[ix],map_%1$s_%4$d_%2$s]);", all_random_effects$param[j], all_random_effects$group[j], all_random_effects$factor_txt[j], all_random_effects$index[j]))
+        }
+      }
+      if(all_params$link_name[i] != "identity") {
+        par_calc <- c(par_calc, if(all_params$fdim[i] < all_params$dim[i]) sprintf("%1$s[,:%2$d] = %3$s;", all_params$name[i], all_params$fdim[i], sprintf(all_params$stan_inverse_link[i], sprintf("%s[,:%d]", all_params$name[i], all_params$fdim[i]))) else sprintf("%1$s = %2$s;", all_params$name[i], sprintf(all_params$stan_inverse_link[i], all_params$name[i])))
+      }
+      if(all_params$fdim[i] < all_params$dim[i]) {
+        par_calc <- c(par_calc, c(sprintf("%1$s[,%2$d] = 1.0 / (1.0 + %3$s);", all_params$name[i], all_params$dim[i], paste(sprintf("%s[,%d]", all_params$name[i], seq_len(all_params$fdim[i])), collapse = " + ")), sprintf("%1$s[,%3$d] .*= %1$s[,%2$d];", all_params$name[i], all_params$dim[i], seq_len(all_params$fdim[i]))))
+      }
+    }
   }
+  add_code(
+    "functions",
+    paste0("real log_lik_reduce(array[] int ix, int start, int end, ",paste(r_sig, collapse = ", "),") {"),
+    "\treal ll = 0.0;",
+    paste0("\t", par_calc),
+    paste0("\tfor(i in 1:size(ix)) ll += log_lik_single(",paste(c(datsig(names_back = l_data, types = FALSE, index="ix[i]"), parsig(l_pars, types = FALSE, index="i")),collapse=", "),");"),
+    "\treturn ll;",
+    "}"
+  )
 
   for(name in names(parameters)) {
 
@@ -1156,7 +1108,7 @@ stantva_code <- function(
             sprintf("if(int_%1$s) {", name),
             sprintf("\t%2$s ~ %1$s;", prior_slope, if(parameters[[name]]$hierarchical$dim == 1L) sprintf("b[map_%1$s[:(int_%1$s-1)]]", name) else sprintf("b[map_%1$s_%2$d[:(int_%1$s-1)]]", name, seq_len(parameters[[name]]$hierarchical$fdim))),
             sprintf("\t%2$s ~ %1$s;", prior_slope, if(parameters[[name]]$hierarchical$dim == 1L) sprintf("b[map_%1$s[(int_%1$s+1):]]", name) else sprintf("b[map_%1$s_%2$d[(int_%1$s+1):]]", name, seq_len(parameters[[name]]$hierarchical$fdim))),
-            sprintf("\t%2$s ~ %1$s;", prior_intercept, if(parameters[[name]]$hierarchical$dim == 1L) sprintf("b[map_%1$s[int_%1$s]]", name) else sprintf("b[map_%1$s_%2$d[int_%1$s]]", name, seq_len(parameters[[name]]$hierarchical$fdim))),
+            sprintf("\t%2$s ~ %1$s;", prior_intercept, if(parameters[[name]]$hierarchical$dim == 1L) sprintf("b[map_%1$s[int_%1$s:int_%1$s]]", name) else sprintf("b[map_%1$s_%2$d[int_%1$s:int_%1$s]]", name, seq_len(parameters[[name]]$hierarchical$fdim))),
             "} else {",
             sprintf("\t%2$s ~ %1$s;", prior_slope, if(parameters[[name]]$hierarchical$dim == 1L) sprintf("b[map_%1$s]", name) else sprintf("b[map_%1$s_%2$d]", name, seq_len(parameters[[name]]$hierarchical$fdim))),
             "}"
@@ -1177,7 +1129,7 @@ stantva_code <- function(
           eval_prior,
           sprintf("// no prior for %s fixed slopes", name),
           sprintf("if(int_%1$s) {", name),
-          sprintf("\t%2$s ~ %1$s;", prior_intercept, if(parameters[[name]]$hierarchical$dim == 1L) sprintf("b[map_%1$s[int_%1$s]]", name) else sprintf("b[map_%1$s_%2$d[int_%1$s]]", name, seq_len(parameters[[name]]$hierarchical$fdim))),
+          sprintf("\t%2$s ~ %1$s;", prior_intercept, if(parameters[[name]]$hierarchical$dim == 1L) sprintf("b[map_%1$s[int_%1$s:int_%1$s]]", name) else sprintf("b[map_%1$s_%2$d[int_%1$s:int_%1$s]]", name, seq_len(parameters[[name]]$hierarchical$fdim))),
           "}"
         )
         b_prior <- c(
@@ -1223,7 +1175,7 @@ stantva_code <- function(
     } else {
       p <- get_prior(priors, "global", dpar=name)
       eval_prior <- c(eval_prior, if(is.null(p)) sprintf("// no prior for global %s", name) else if(grepl("^simplex\\b", parameters[[name]]$type)) sprintf("%1$s[:%2$d]/%1$s[%3$d] ~ %4$s;", name, parameters[[name]]$dim-1, parameters[[name]]$dim, p) else sprintf("%s ~ %s;", name, p))
-      if(!is.null(p)) global_prior <- c(global_prior, if(grepl("^simplex\\b", parameters[[name]]$type)) sprintf("vector init_%1$s_rng() { vector[%3$d] %1$s; %1$s[%3$d] = 1.0; for(i in 1:%2$d) %1$s[i] = %4$s; return %1$s ./ sum(%1$s); }", name, parameters[[name]]$dim-1, parameters[[name]]$dim, add_rng(p)) else sprintf("real init_%1$s_rng() {return %2$s;}", name, add_rng(p)))
+      if(!is.null(p)) global_prior <- c(global_prior, if(grepl("^simplex\\b", parameters[[name]]$type)) sprintf("vector init_%1$s_rng() { vector[%3$d] %1$s; %1$s[%3$d] = 1.0; for(i in 1:%2$d) %1$s[i] = %4$s; return %1$s ./ sum(%1$s); }", name, parameters[[name]]$dim-1, parameters[[name]]$dim, add_rng(p)) else if(grepl("^vector\\b", parameters[[name]]$type) || (!is.null(parameters[[name]]$dim) && parameters[[name]]$dim > 1L)) sprintf("vector init_%1$s_rng() { vector[%2$d] %1$s; for(i in 1:%2$d) %1$s[i] = %3$s; return %1$s; }", name, parameters[[name]]$dim, add_rng(p)) else sprintf("real init_%1$s_rng() {return %2$s;}", name, add_rng(p)))
     }
   }
 
@@ -1250,38 +1202,19 @@ stantva_code <- function(
     }))
   )
 
-  if(isTRUE(parallel)) {
-    add_code(
-      "transformed data",
-      datmap()
-    )
-    add_code(
-      "transformed parameters 2",
-      parmap(l_pars)
-    )
-  }
-
   add_code(
     "functions",
-    "real halfnormal_lpdf(vector x, real mu, real sigma) {",
-    "\treturn normal_lpdf(x | mu, sigma) + log2();",
-    "}",
-    "real halfnormal_lpdf(real x, real mu, real sigma) {",
-    "\treturn normal_lpdf(x | mu, sigma) + log2();",
-    "}"
+    initializers
   )
 
+  add_code(
+    "transformed data",
+    "array[N] int trial_indices = linspaced_int_array(N, 1, N);"
+  )
 
   add_code(
     "model",
-    "// likelihood (only if prior != 0)",
-    "if(target() != negative_infinity()) {",
-    if(isTRUE(parallel)) {
-      paste0("\ttarget += map_rect(log_lik_rect, phi, theta, x_r, x_i);")
-    } else {
-      paste0("\tfor(i in 1:N) target += log_lik_single(",paste(c(datsig(names_back = l_data, types = FALSE, index = "i"), parsig(l_pars, types = FALSE, index = "i")),collapse=", "),");")
-    },
-    "}"
+    paste0("target += reduce_sum(log_lik_reduce, trial_indices, 1, ", paste0(r_call, collapse=", "),");")
   )
 
   if(isTRUE(save_log_lik)) {
@@ -1291,11 +1224,7 @@ stantva_code <- function(
       "vector[N] log_lik;",
       "{",
       paste0("\t", code_blocks$`transformed parameters 2`),
-      if(isTRUE(parallel)) {
-        paste0("\tlog_lik = map_rect(log_lik_rect, phi, theta, x_r, x_i);")
-      } else {
-        paste0("\tfor(i in 1:N) log_lik[i] = log_lik_single(",paste(c(datsig(names_back = l_data, types = FALSE, index = "i"), parsig(l_pars, types = FALSE, index = "i")),collapse=", "),");")
-      },
+      paste0("\tfor(i in 1:N) log_lik[i] = log_lik_reduce({i}, i, i, ", paste0(r_call, collapse=", "),");"),
       "}"
     )
   }
@@ -1429,20 +1358,11 @@ stantva_model <- function(..., stan_options = list()) {
   mc <- if(length(args) == 1 && inherits(args[[1]], "stantvacode")) args[[1]] else do.call(stantva_code, args)
   stan_options$model_code <- mc@code
   stan_options$isystem <- c(mc@include_path, stan_options$isystem)
-  if(isTRUE(mc@config$parallel) && rstan_options("threads_per_chain") <= 1L) {
-    stop("You requested a parallel model but RStan has not been configured to use multithreading! Try `rstan_options(threads_per_chain = ...)` to set the appropriate number of parallel threads within each chain before compiling the model code! To use all available CPUs, try `rstan_options(threads_per_chain = parallel::detectCores())`. If you do not wish to use multithreading, regenerate the model with `parallel = FALSE`!")
-  }
+  #stan_options$standalone_functions <- TRUE
   m <- do.call(stan_model, stan_options) %>% as("stantvamodel")
   m@code <- mc
   m@initializers <- new.env(parent = baseenv())
-  expose_stan_functions(stanc(model_code = c(
-    "functions {",
-    "\treal halfnormal_rng(real mu, real sigma) {",
-    "\t\treturn abs(normal_rng(mu, sigma));",
-    "\t}",
-    mc@initializers,
-    "}"
-  )), env = m@initializers)
+  expose_stan_functions(m, env = m@initializers)
   m
 }
 
@@ -1500,16 +1420,18 @@ setMethod("show", c(object="stantvamodel"), function(object) {
 })
 
 init_sampler <- function(model, pdata, seed = 0L) {
-  f <- sampling(as(model,"stanmodel"), pdata, chains = 1L, iter = 1L, refresh = 0L, init = "random", seed = seed, algorithm = "Fixed_param")
+  f <- suppressMessages(sampling(as(model,"stanmodel"), pdata, chains = 0L, iter = 0L, refresh = 0L, init = "random", seed = seed, algorithm = "Fixed_param", show_messages = FALSE))
   function(chain_id = 1) {
+    old_random_seed <- .Random.seed
+    set.seed(chain_id + seed + 5L)
     init_rng <- get_rng(if(seed == 0L) 0L else seed + chain_id)
     max_tries <- 1000L
-    target_tries <- 5L
+    target_tries <- 1L
     valid_tries <- 0L
     best_init <- list()
     best_init_ll <- -Inf
     for(try_no in seq_len(max_tries)) {
-      p <- list()
+      p <- rstan::constrain_pars(f, stats::rnorm(f@.MISC$stan_fit_instance$num_pars_unconstrained()))
       initializers <- Filter(function(x) startsWith(x,"init_"), names(model@initializers))
       while(length(initializers) > 0L) {
         for(fn in initializers) {
@@ -1533,12 +1455,16 @@ init_sampler <- function(model, pdata, seed = 0L) {
             }
           }
           if(skipInit) next
-          p[[vn]] <- do.call(model@initializers[[fn]], as.list(z))
-          if(grepl("^b$|^(s|nw)_", vn)) p[[vn]] <- as.array(p[[vn]])
+          if(!vn %in% names(model@code@config$fixed)) {
+            p[[vn]] <- do.call(model@initializers[[fn]], as.list(z))
+            if(grepl("^b$|^(s|nw)_", vn)) p[[vn]] <- as.array(p[[vn]])
+          }
           initializers <- setdiff(initializers, fn)
         }
       }
-      init_lp <- tryCatch(log_prob(f, unconstrain_pars(f, p), gradient = TRUE), error = function(e) Inf)
+      #print(p)
+      init_lp <- tryCatch(log_prob(f, unconstrain_pars(f, p), gradient = TRUE), error = function(e) -Inf)
+      #print(init_lp)
       if(is.finite(init_lp) && all(is.finite(attr(init_lp, "gradient")))) {
         if(init_lp > best_init_ll) {
           #message("Better proposal: ",init_lp," > ",best_init_ll)
@@ -1558,6 +1484,7 @@ init_sampler <- function(model, pdata, seed = 0L) {
     } else if(valid_tries < target_tries) {
       warning("Could not generate a minimum of ",target_tries," valid initial proposal(s) in ", max_tries," attempt(s)!")
     }
+    .Random.seed <- old_random_seed
     best_init
   }
 }
@@ -1594,7 +1521,7 @@ setGeneric("optimizing")
 #'@param ... Further arguments passed to the sampling handler of the specified backend.
 #'@return Returns a \code{stantva_fit} object, which inherits from \code{\link[rstan:stanfit]{stanfit}}, representing the fit of \code{object} to \code{data}.
 #'@export
-setMethod("sampling", c(object = "stantvamodel"), function(object, data, init = "random", seed = sample.int(.Machine$integer.max, 1), ..., backend = c("rstan","cmdstanr","cmdstanr_mpi"), cpp_options = if(match.arg(backend) == "cmdstanr") list(stan_threads = object@code@config$parallel) else if(match.arg(backend) == "cmdstanr_mpi") list(CXX = "mpicxx", TBB_CXX_TYPE = "gcc", STAN_MPI = TRUE)) {
+setMethod("sampling", c(object = "stantvamodel"), function(object, data, init = "random", seed = sample.int(.Machine$integer.max, 1), ..., backend = c("rstan","cmdstanr","cmdstanr_mpi"), cpp_options = if(match.arg(backend) == "cmdstanr") list(stan_threads = TRUE) else if(match.arg(backend) == "cmdstanr_mpi") list(CXX = "mpicxx", TBB_CXX_TYPE = "gcc", STAN_MPI = TRUE)) {
   if(object@code@config$locations != ncol(data$S)) stop("Cannot fit a StanTVA model compiled for ",object@code@config$locations," location(s) to a data set with ",ncol(data$S)," location(s)!")
   pdata <- prepare_data(data, object)
   formula_lhs <- attr(object@code@df, "formula_lhs")
@@ -1655,8 +1582,8 @@ setMethod("optimizing", c(object = "stantvamodel"), function(object, data, init,
   pdata <- prepare_data(data, object)
   pars <- NULL
   include <- TRUE
-  r <- callNextMethod(object, pdata, init = if(missing(init)) init_sampler(object, pdata, seed) else init, seed = seed)
-  if(!is.null(r$par)) {
+  r <- callNextMethod(object, pdata, init = if(missing(init)) init_sampler(object, pdata, seed) else init, seed = seed, ...)
+  if(is.numeric(r$par)) {
     original_names <- names(r$par)
     keep <- !grepl("^(theta|phi)\\[|^r_", original_names)
     r$par <- r$par[keep]
@@ -1767,7 +1694,7 @@ read_stantva_fit <- function(files) {
 #' @examples
 #' \dontrun{write_stantva_fit(fit, "fit.rds")}
 #' @export
-write_stantva_fit <- function(fit, file, ...) if(inherits(fit, "stantvafit")) saveRDS(fit, file, ...) else stop("`fit` must be a `stantvafit` object!")
+write_stantva_fit <- function(fit, file, ...) if(inherits(fit, "stantvafit")||is.list(fit)) saveRDS(object = fit, file = file, ...) else stop("`fit` must be a list or a `stantvafit` object!")
 
 
 alias.stantvafit <- function(object) {
@@ -1900,24 +1827,39 @@ coef.stanfit <- function(object) {
 #'@export
 setMethod("coef", "stantvafit", coef.stanfit)
 
-predict.stantvafit <- function(object, newdata, variables = names(object@stanmodel@code@df)) {
-  newdata <- if(missing(newdata)) object@data else prepare_data(newdata, object@stanmodel, FALSE, attr(object@data, "contrasts"))
-  fx <- bind_rows(lapply(object@stanmodel@code@config$formula, parse_formula))
+predict.stantvafit <- function(object, newdata, variables = names(model@code@df), model = object@stanmodel) {
+  newdata <- if(missing(newdata)) object@data else prepare_data(newdata, model, FALSE, if(inherits(object, "stanfit") && !is.null(attr(object@data, "contrasts"))) attr(object@data, "contrasts") else list())
+  fx <- bind_rows(lapply(model@code@config$formula, parse_formula))
+  n_samples <- if(inherits(object, "stanfit")) (object@sim$iter-object@sim$warmup)*object@sim$chains else 1L
   sapply(variables, function(parname) {
-    which_formula <- match(parname, fx$param)
+    which_formula <- if("param" %in% colnames(fx)) match(parname, fx$param) else NA_integer_
     if(is.na(which_formula)) {
-      p <- extract(as(object,"stanfit"), parname)[[1]]
-      replicate(newdata$N, p)
+      if(inherits(object,"stanfit")) {
+        array(rep(t(extract(as(object,"stanfit"), parname)[[1]]), each = newdata$N), dim = if(model@code@dim[parname] > 1L) c(newdata$N,model@code@dim[parname],n_samples) else c(newdata$N,n_samples))
+      } else {
+        if(model@code@dim[parname] > 1L) {
+          p <- object$par[sprintf("%s[%d]", parname, seq_len(model@code@dim[parname]))]
+          t(p)[rep(1L, newdata$N), , drop = FALSE]
+        } else {
+          rep(object$par[parname], newdata$N)
+        }
+      }
     } else {
       bt <- fx$inverse_link[[which_formula]]
       rfs <- fx$random[[which_formula]]
-      par_dim <- object@stanmodel@code@dim[parname]
-      par_df <- object@stanmodel@code@df[parname]
-      ps <- c("b", if(!is.null(rfs$group)) if(par_dim > 1) paste0("w_",rep(rfs$group, each = par_df),"_",seq_len(par_df)) else paste0("w_",rfs$group))
-      p <- extract(as(object,"stanfit"), ps)
+      par_dim <- model@code@dim[parname]
+      par_df <- model@code@df[parname]
+      if(inherits(object, "stanfit")) {
+        ps <- c("b", if(!is.null(rfs$group)) if(par_dim > 1) paste0("w_",rep(rfs$group, each = par_df),"_",seq_len(par_df)) else paste0("w_",rfs$group))
+        p <- extract(as(object,"stanfit"), ps)
+      } else {
+        m <- newdata[[paste0("map_",parname)]]
+        p <- list(b = matrix(NA_real_, 1, ncol(newdata$X)))
+        p$b[,m] <- object$par[paste0(parname,"_",colnames(newdata$X)[m])]
+      }
       r <- vapply(seq_len(par_dim), function(i) {
         m <- newdata[[if(par_dim > 1) paste0("map_",parname,"_",i) else paste0("map_",parname)]]
-        if(i > par_df) return(matrix(1, (object@sim$iter-object@sim$warmup)*object@sim$chains, newdata$N))
+        if(i > par_df) return(matrix(1, n_samples, newdata$N))
         y <- tcrossprod(newdata$X[,m,drop=FALSE], p$b[,m,drop=FALSE])
         for(k in seq_len(nrow(rfs))) {
           mrf <- newdata[[if(par_dim > 1) paste0("map_",parname,"_",i,"_",rfs$group[k],"_",i) else paste0("map_",parname,"_",rfs$group[k])]]
@@ -1936,7 +1878,8 @@ predict.stantvafit <- function(object, newdata, variables = names(object@stanmod
           }
         }
         t(fx$inverse_link[[which_formula]](y))
-      }, matrix(NA_real_, (object@sim$iter-object@sim$warmup)*object@sim$chains, newdata$N))
+      }, matrix(NA_real_, n_samples, newdata$N))
+      r <- array(r, c(n_samples, newdata$N, par_dim))
       if(par_dim > 1L && par_dim > par_df) {
         rs <- as.matrix(r[,,1])
         for(i in seq_len(par_dim)[-1]) {
@@ -1946,7 +1889,14 @@ predict.stantvafit <- function(object, newdata, variables = names(object@stanmod
           r[,,i] <- r[,,i] / rs
         }
       }
-      if(object@stanmodel@code@dim[parname] > 1) aperm(r,c(1,3,2)) else r[,,1]
+      if(!inherits(object, "stanfit")) {
+        # Match the point-estimate shapes for parameters without a formula.
+        if(par_dim > 1L) matrix(r, nrow = newdata$N, ncol = par_dim) else as.vector(r)
+      } else if(par_dim > 1L) {
+        aperm(r, c(2, 3, 1))
+      } else {
+        t(matrix(r, nrow = n_samples, ncol = newdata$N))
+      }
     }
   }, simplify = FALSE)
 }
@@ -1956,6 +1906,7 @@ predict.stantvafit <- function(object, newdata, variables = names(object@stanmod
 #' @param object The StanTVA fit object.
 #' @param newdata The new data (leave empty to use fitted data).
 #' @param variables The names of the parameters to predict.
+#' @param model The StanTVA model to use for the predictions (default: the model that was fitted).
 #' @return The predictions.
 #' @examples
 #' \dontrun{
@@ -1967,7 +1918,7 @@ setMethod("predict", "stantvafit", predict.stantvafit)
 
 
 fitted.stantvafit <- function(object, variables = names(object@stanmodel@code@df)) {
-  predict(object, variables)
+  predict(object, variables = variables)
 }
 
 
@@ -1994,8 +1945,12 @@ setMethod("fitted", "stantvafit", fitted.stantvafit)
 tva_report <- function(data) {
   data %>% mutate(
     score = as.integer(if(is.null(.data$D)) rowSums(.data$R & .data$S) else rowSums(.data$R & .data$S & !.data$D)),
-    error_rate = rowMeans(.data$S & (!.data$R & !.data$D | .data$D & .data$R)),
-    n_items = as.integer(rowSums(.data$S == 1L)),
+    true_positives = if(is.null(.data$D)) rowSums(.data$R) else rowSums(.data$R & !.data$D),
+    false_positives = vapply(seq_len(n()), function(i) sum(!.data$report[[i]] %in% .data$items[i,]), integer(1)),
+    true_negatives = if(is.null(.data$D)) 0L else rowSums(!.data$R & .data$D),
+    false_negatives = if(is.null(.data$D)) rowSums(!.data$R) else rowSums(!.data$R & !.data$D),
+    error_rate = (.data$false_positives + .data$false_negatives) / (.data$true_positives + .data$true_negatives + .data$false_positives + .data$false_negatives),
+    n_items = rowSums(.data$S),
     n_distractors = if(is.null(.data$D)) integer(n()) else as.integer(rowSums(.data$D))
   ) %>% mutate(n_targets = .data$n_items - .data$n_distractors)
 }

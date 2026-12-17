@@ -31,8 +31,10 @@ library(brms)
 We want to make use of the parallelization built into Stan by activating the corresponding option in RStan:
 
 ```{r}
-rstan_options(threads_per_chain = parallel::detectCores())
+rstan_options(threads_per_chain = 2)
 ```
+
+Here we use two threads. On your own machine, you can use all available CPUs by setting this to `parallel::detectCores()`.
 
 # Generative model
 
@@ -88,6 +90,15 @@ b_{\textrm{logit}(r)}
 \end{pmatrix},\begin{pmatrix}
 `r (tva_recovery_true_params$r_subject * tcrossprod(tva_recovery_true_params$s_subject)) %>% apply(1, paste, collapse = "&") %>% paste(collapse="\\\\")`
 \end{pmatrix}\right)
+$$
+where each individual subject's parameter is the linear combination of intercept $a$ and slope $b$ on dummy-coded condition so that, e.g.
+
+$$
+\log C_\textrm{low} = a_{\log C}
+$$
+
+$$
+\log C_\textrm{high} = a_{\log C} + b_{\log C}
 $$
 
 ## Simulations
@@ -241,7 +252,7 @@ m_nested_reg <- stantva_model(
 For brevity, we are only reporting results of the RStanTVA-MLRN fits here, since those have been found to be most reliable (see manuscript). The model can be fitted to the individual data sets (each participant) as follows:
 
 ```{r fit_mle_nested_reg, include=FALSE}
-fit_mle_nested_reg <- readRDS("tva_recovery_cache/fit_mle_nested_reg.rds")
+fit_mle_nested_reg <- readRDS("auxiliary/recovery/fit_mle_nested_reg.rds")
 ```
 
 ```r
@@ -263,7 +274,7 @@ The critical function above is `optimizing(m_nested_reg, d)`, which uses MLE to 
 We can, in principle, fit the exact same models as above to the data using Bayesian inference instead of MLE, simply by replacing the `optimizing(...)` with a `sampling(...)` function call. So the following code will fit the RStanTVA-MLRN (`m_nested_reg`) model to subject-level subsets `d` using HMC methods in Stan:
 
 ```{r fit_bayes_fixed, include=FALSE}
-fit_bayesian_nested <- readRDS("tva_recovery_cache/fit_bayesian_nested.rds")
+fit_bayesian_nested <- readRDS("auxiliary/recovery/fit_bayesian_nested.rds")
 ```
 
 
@@ -348,7 +359,7 @@ m_hierarchical <- stantva_model(
 We can then simply fit the hierarchical model `m_hierarchical` to the entire data set `tva_recovery` without subsetting:
 
 ```{r fit_bayesian_hierarchical_globals, include=FALSE}
-fit_bayesian_hierarchical_globals <- readRDS("tva_recovery_cache/fit_bayesian_hierarchical_globals.rds")
+fit_bayesian_hierarchical_globals <- readRDS("auxiliary/recovery/fit_bayesian_hierarchical_globals.rds")
 ```
 
 ```r
@@ -400,7 +411,6 @@ fig <- ggplot(figdat) +
 print(fig)
 
 ```
-
 
 
 

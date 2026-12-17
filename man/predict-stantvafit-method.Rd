@@ -4,7 +4,12 @@
 \alias{predict,stantvafit-method}
 \title{Predict parameter values}
 \usage{
-\S4method{predict}{stantvafit}(object, newdata, variables = names(object@stanmodel@code@df))
+\S4method{predict}{stantvafit}(
+  object,
+  newdata,
+  variables = names(model@code@df),
+  model = object@stanmodel
+)
 }
 \arguments{
 \item{object}{The StanTVA fit object.}
@@ -12,6 +17,8 @@
 \item{newdata}{The new data (leave empty to use fitted data).}
 
 \item{variables}{The names of the parameters to predict.}
+
+\item{model}{The StanTVA model to use for the predictions (default: the model that was fitted).}
 }
 \value{
 The predictions.

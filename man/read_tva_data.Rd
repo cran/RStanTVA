@@ -4,7 +4,7 @@
 \alias{read_tva_data}
 \title{Read TVA data}
 \usage{
-read_tva_data(file, set = LETTERS, ...)
+read_tva_data(file, set = LETTERS, ..., ignore_reported_distractors = TRUE)
 }
 \arguments{
 \item{file}{The file name.}
@@ -12,6 +12,8 @@ read_tva_data(file, set = LETTERS, ...)
 \item{set}{The set of items.}
 
 \item{...}{Additional arguments passed to \code{\link[readr:read_table]{read_table()}}.}
+
+\item{ignore_reported_distractors}{(logical) Whether reported distractors should be ignored, i.e., not be counted as reported items in \code{R} (default: \code{TRUE}).}
 }
 \value{
 A TVA data object, which inherits from \code{data.frame}.

@@ -1,0 +1,1752 @@
+---
+title: "RStanTVA User Guide"
+author: "Maximilian M. Rabe and Søren Kyllingsbæk"
+date: "2026-05-13"
+editor_options:
+  markdown:
+    wrap: 72
+    canonical: true
+output:
+  rmarkdown::html_vignette:
+    df_print: paged
+vignette: >
+  %\VignetteIndexEntry{RStanTVA User Guide}
+  %\VignetteEngine{knitr::rmarkdown}
+  %\VignetteEncoding{UTF-8}
+---
+
+
+
+# RStanTVA User Guide
+
+Maximilian M. Rabe and Søren Kyllingsbæk
+
+The model fits and plots in this vignette are precomputed so that building
+the package does not require compiling Stan models. The executable source
+is `vignettes/tva_user_guide.Rmd.orig` in the source package.
+
+## General
+
+RStanTVA is the successor of **libTVA**, a Matlab library (Dyrholm, et
+al., 2011), and **WinFitTVA**, a Microsoft Windows based software
+package (Kyllingsbæk, 2006), both desiged for TVA parameter estimation.
+
+**RStanTVA** is an R package that includes TVA-specific Stan code and
+shorthand functions to generate, fit, and analyze StanTVA models. It
+builds on **rstan** as an interface for the Stan programming language.
+Users can define and fit TVA models using high-level commands, which is
+then translated into Stan and compiled for efficient model fitting. For
+the first time, RStanTVA introduces Bayesian analyses of TVA models in a
+single framework with the possibility to define regression models for
+each model parameter for fixed and random effects.
+
+## Installation of R libraries and toolchain
+
+RStanTVA generates Stan programs implementing the respective TVA models
+and uses **rstan** as a Stan interface. Stan is a modern and efficient
+statistical programming language, which in turn is translated to C++
+code and compiled for computational efficiency. To use Stan (and hence
+rstan and RStanTVA), however, the R environment needs to be set up to be
+able to compile C++ code. Most Unix-alikes like Linux and macOS usually
+have compilers preinstalled but we *strongly* recommended to follow the
+guidelines of the **rstan** manual to ensure that the C++ toolchain is
+properly set up, *before* installing RStanTVA.
+
+[Click
+here](https://github.com/stan-dev/rstan/wiki/rstan-Getting-Started) to
+view the **RStan Getting Started** tutorial for further instructions and
+follow the steps for the C++ toolchain. You need not complete the entire
+tutorial, not even explicitly install **rstan**, though we recommend
+that you do in order to become familiar with the underlying interface.
+
+Once the C++ toolchain is set up, you can install **RStanTVA** directly
+from [CRAN](https://cran.r-project.org/package=RStanTVA):
+
+
+
+or the current development version from
+[GitHub](https://github.com/mmrabe/RStanTVA):
+
+Remember to Rstart R aftewards!
+
+
+
+This will also install all dependencies such as **rstan** and others, if
+those are missing.
+
+## The model and the parameters
+
+In Bundesen’s (1990; see also Bundesen, et al., 2005) TVA, the most
+general formulation of the processing rate of a categorization $i$ from
+an element $x$ in the visual field is given in the rate equation:
+
+$$
+v(x,i) = \eta(x,i) \beta_i  \frac{w_x}{\displaystyle \sum_{z \in S}{w_z}} \tag{1}
+$$
+
+where $\eta(x,i)$ is the sensory evidence that $x$ belongs to category
+$i$, $\beta_i$ is the bias associated with category $i$, $w_x$ is the
+attentional weight of element $x$, and $w_z$ is the attentional weight
+of element $z$, where $z$ belongs to the set $S$ of all elements in the
+visual field.
+
+The probability density function of the processing of element $x$ is
+given by
+
+$$
+f(t) = v(x,i) \exp \left[-v(x,i) (t - t_0 + \mu) \right] \tag{2}
+$$
+
+and the probability distribution function as
+
+$$
+F(t) = \int_{0}^{t}f(s)ds = 1 - \exp \left[ -v(x,i)\,(t - t_0 + \mu)\right], \tag{3}
+$$
+
+where $t$ is the time from stimulus presentation, $t_0$ is the minimal
+effective exposure duration, and $\mu$ is the increase in effective
+exposure duration resulting from the (exponential) decay function of
+$v(x,i)$ when no post mask is presented.
+
+In a partial report design where both the number of targets and
+distractors, as well as the exposure duration are varied systematically,
+both the $\eta(x,i) \beta_i$ complex, denoted $s(x,i)$, $w_x$ values,
+$t_0$, $\mu$, and the VSTM capacity $K$ may be estimated.
+
+However, when the display size is kept constant varying only exposure
+duration, $w_x$ values and $s(x,i)$ will be confounded (see Equation 1).
+Instead $v(x,i)$ values may be estimated. Similarly, when only the
+number of targets and/or distractors are varied (and exposure duration
+is constant), $t_0$ and $\mu$ cannot be separated from the $v(x,i)$
+values, thus instead the $A(x,i) = s(x,i)(t - t_0 + \mu)$ complex is
+estimated (see Equations 2 and 3). For further details and derivations
+of the formulas see Kyllingsbæk (2006) and Dyrholm et al. (2011).
+
+## The data format
+
+The data files are in standard **tabular separated ASCII-text** format,
+and has the extension `.dat`. The first line of the data file contains
+an integer specifying the total number of trials in the file. Each
+following line represents a trial (see Figure 1).
+
+```         
+243
+4   100 XRHFMK  000000  MKP
+8   150 KZ0L00  00G0OV  VPX
+4   100 DHLJEZ  000000  EZ
+2   33  BGMSER  000000  -
+2   33  DXMESO  000000  MP
+6   200 VXKDEZ  000000  EZV
+7   150 0PR000  J00TXO  OTJV
+8   150 0X0FB0  O0T00R  ERO
+5   150 ZTEGBK  000000  BKZ
+6   200 FLNVGR  000000  LN
+3   50  MSALJT  000000  ETJ
+9   150 0NTJO0  M0000E  GMP
+8   150 000OMP  DTS000  MPO
+1   16  GDFAVJ  000000  -
+9   150 R0PGO0  0A000S  GSP
+9   150 GTD00E  000PR0  PES
+...
+```
+
+**Figure 1: Example of TVA data file format.**
+
+For each trial, the following information is specified in five columns:
+
+1)  The `trial type` (integer between 1 and the number of trial types).
+2)  The `exposure duration` in ms (integer).
+3)  The `targets` (string with the length of the number of display
+    positions; locations not containing a target are indicated by a "0"
+    (zero) character).
+4)  The `distractors` (string with the length of the number of display
+    positions; locations not containing a distractor are indicated by a
+    "0" (zero) character).
+5)  The `reported items` (string containing the reported stimuli; no
+    reported items is indicated by a dash, i.e., "-").
+
+## Initiation
+
+First, load RStanTVA and the packages used to wrangle data, plot model
+fits, and format the results.
+
+
+``` r
+library(RStanTVA)
+library(dplyr)
+```
+
+```
+##
+## Attache Paket: 'dplyr'
+```
+
+```
+## Die folgenden Objekte sind maskiert von 'package:stats':
+##
+##     filter, lag
+```
+
+```
+## Die folgenden Objekte sind maskiert von 'package:base':
+##
+##     intersect, setdiff, setequal, union
+```
+
+``` r
+library(forcats)
+library(ggplot2)
+library(knitr)
+library(latex2exp)
+library(purrr)
+library(stringr)
+library(tibble)
+library(tidyr)
+```
+
+```
+##
+## Attache Paket: 'tidyr'
+```
+
+```
+## Das folgende Objekt ist maskiert 'package:RStanTVA':
+##
+##     extract
+```
+
+```
+## Das folgende Objekt ist maskiert 'package:rstan':
+##
+##     extract
+```
+
+Function output in Rmarkdown of tva_data tibble.
+
+
+``` r
+# Constructor: tags a data frame with an extra class
+as.tva_data <- function(x) {
+  class(x) <- c("tva_data", class(x))
+  x
+}
+
+# Console print method — fires automatically when you type the object name
+print.tva_data <- function(x, ...) 
+{
+  res <- x %>%
+  	mutate(items = replace(items, is.na(items), "-")) %>% 
+  	mutate(across(where(is.list), ~ map_chr(.x, ~ paste(.x, collapse = "")))) %>%
+    mutate(across(where(is.matrix), ~ apply(.x, 1, paste, collapse = "")))
+
+  print(as.data.frame(res))
+}
+
+# Knit print method — fires automatically during rendering
+knit_print.tva_data <- function(x, ...) {
+  res <- x %>%
+  	mutate(items = replace(items, is.na(items), "-")) %>% 
+  	mutate(across(where(is.list), ~ map_chr(.x, ~ paste(.x, collapse = "")))) %>%
+    mutate(across(where(is.matrix), ~ apply(.x, 1, paste, collapse = "")))
+  knitr::asis_output(paste(knitr::kable(res, format = "markdown"), collapse = "\n"))
+}
+registerS3method("knit_print", "tva.data", knit_print.tva_data)
+```
+
+## Examples
+
+### Combined whole and partial report
+
+To clarify the use of the RStanTVA, we make use of several data set
+examples. In the first example, we use `ComBiTVA_subject-2106.dat`, the
+dataset used for the precomputed Bayesian fit below. The experimental
+task was combined whole and partial report (Vangkilde et al., 2011),
+where subjects were to report red letters (targets) among blue letters
+(distractors). In some of the trials, only red letters appeared (whole
+report) and with varying exposure duration (16, 33, 50, 100, 150, and
+200 ms). In the remaining trials, both red and blue letters were
+presented (partial report) while the exposure duration was kept constant
+at 150 ms . The target (T) / distractor (D) ratios used were: 2T4D,
+3T3D, and 4T2D. Figure 1 shows an example of the stimulus displays from
+a partial report trial with two red targets and four blue distractors.
+The numbers next to the letters were not shown, but indicate the indexes
+of the stimulus locations in the data file and specifying the model
+parameters. The dotted circles around the letters were not shown and
+only indicate the six stimulus locations.
+
+First, the model is specified with 6 display locations. The task is
+specified as "pr" for partial report because some of the displays
+contain both targets and distractors. Processing capacity $C$ is assumed
+equal across location, while attention weights, $w$ are estimated for
+each location. Perceptual threshold $t_0$ is estimated as a constant.
+Visual short-term capacity $K$ set set to vary freely between 0 to 5
+(the number of locations). Finally, no flat priors are assumed by
+setting priors to FALSE and sanity check of the data and model is set
+TRUE.
+
+
+``` r
+rstan_options(threads_per_chain = 2) # enable within-chain parallelization (threading); parallel::detectCores() returns the number of available CPUs
+
+tva_model1 <- stantva_model(
+  locations = 6,
+  task = "pr",
+  C_mode = "equal",
+  w_mode = "locations",
+  t0_mode = "constant",
+  K_mode = "free",
+  priors = NULL, # default priors
+  sanity_check = FALSE # Ignore checks e.g. distractors are reported
+)
+```
+
+After compiling the Stan model, we load the example participant's data.
+
+
+``` r
+tva_data1 <- read_tva_data("auxiliary/data/ComBiTVA_subject-2106.dat") %>%
+  as.tva_data() %>%
+  mutate(is_masked = 0, .after = condition)
+tva_data1
+```
+
+```
+## # A tibble: 243 × 10
+##    condition is_masked items[,1] report    S[,1] D[,1]     T R[,1]     E     I
+##        <int>     <dbl> <chr>     <list>    <int> <int> <dbl> <int> <int> <int>
+##  1         5         0 K         <chr [5]>     1     0   150     1     1    26
+##  2         9         0 D         <chr [3]>     1     0   150     0     1    26
+##  3         7         0 A         <chr [2]>     1     0   150     1     0    26
+##  4         3         0 X         <chr [2]>     1     0    50     1     0    26
+##  5         6         0 N         <chr [5]>     1     0   200     1     0    26
+##  6         8         0 L         <chr [3]>     1     1   150     0     0    26
+##  7         2         0 E         <chr [1]>     1     0    33     1     0    26
+##  8         7         0 A         <chr [2]>     1     0   150     1     0    26
+##  9         1         0 D         <chr [0]>     1     0    16     0     0    26
+## 10         7         0 F         <chr [2]>     1     0   150     1     0    26
+## # ℹ 233 more rows
+## # ℹ 4 more variables: items[2:6] <chr>, S[2:6] <int>, D[2:6] <int>,
+## #   R[2:6] <int>
+```
+
+#### Maximum likelihood estimation (MLE)
+
+We then fit the model to the data to get maximum likelihood estimates of
+the parameters. Extract the parameter values and place them in a data
+frame. Note that the probability of $K$ having a value of 0 to $K_{max}$
+is given by parameters $pK[1]$ to $pK[max+1]$.
+
+
+``` r
+tva_mle_fit1 = optimizing(tva_model1,tva_data1)	# fit the model to derive maximum likelihood estimates (mle)
+
+par_data1 = enframe(tva_mle_fit1$par, name="parameter")	# extract the parameter estimates into a data frame
+
+par_data1
+```
+
+```
+## # A tibble: 16 × 2
+##    parameter       value
+##    <chr>           <dbl>
+##  1 C         102.
+##  2 w[1]        0.208
+##  3 w[2]        0.0853
+##  4 w[3]        0.0447
+##  5 w[4]        0.268
+##  6 w[5]        0.171
+##  7 w[6]        0.223
+##  8 pK[1]       0.00324
+##  9 pK[2]       0.0157
+## 10 pK[3]       0.0528
+## 11 pK[4]       0.348
+## 12 pK[5]       0.453
+## 13 pK[6]       0.127
+## 14 pK[7]       0.0000671
+## 15 t0         11.9
+## 16 alpha       0.146
+```
+
+#### Display parameter estimates
+
+We first calculate the coordinates for the letter locations by assuming
+an arbitrary radius of 100 and that the letters are located at 0, 60,
+120, 180, 240, and 300 degrees starting at (100, 0) (cf Figure 2) .
+
+
+``` r
+# Calculate the display locations of the stimuli around the perimeter of an imaginary circle.
+display_radius = 100
+
+display_angles_deg = 360 - (0:5) * 180 * 2/6	# calculate angles in radians
+display_angles_rad = display_angles_deg / 180*pi	# calculate angles in radians
+
+display_locations_x = display_radius * cos(display_angles_rad)	# calculate x coordinates
+display_locations_y = display_radius * sin(display_angles_rad)	# calculate y coordinates
+```
+
+Plot the attention weights, $w$, for each display location.
+
+
+``` r
+# Extract the w-values from the set of parameters and generate an x and y collumn for the stimulus locations
+w_plotdata1 = par_data1 %>% 
+  filter(grepl("w",parameter)) %>% 
+  mutate(angle=display_angles_deg,x=display_locations_x, y=display_locations_y, .before=value)
+w_plotdata1
+```
+
+```
+## # A tibble: 6 × 5
+##   parameter angle      x         y  value
+##   <chr>     <dbl>  <dbl>     <dbl>  <dbl>
+## 1 w[1]        360  100   -2.45e-14 0.208
+## 2 w[2]        300   50   -8.66e+ 1 0.0853
+## 3 w[3]        240  -50.0 -8.66e+ 1 0.0447
+## 4 w[4]        180 -100    1.22e-14 0.268
+## 5 w[5]        120  -50    8.66e+ 1 0.171
+## 6 w[6]         60   50    8.66e+ 1 0.223
+```
+
+``` r
+# Plot the parameter values where the size of each symbol indicates the weight
+ggplot(w_plotdata1,aes(x,y,size=value)) + 
+  geom_point() + 
+  scale_size(range = c(0, 7)) + 
+  labs(size="w") +
+  theme(aspect.ratio = 1)
+```
+
+![plot of chunk unnamed-chunk-9](auxiliary/guide-output/unnamed-chunk-9-1.png)
+
+We then plot the distribution of VSTM capacity, $K$.
+
+
+``` r
+# Extract the K estimates from the set of parameters starting with "pK"
+K_plotdata1 = par_data1 %>% filter(grepl("pK",parameter)) %>% 
+  rename(K=parameter, P=value) 
+
+# Change the values in the parameter column from pK[1] to 0, pK[2] to 1, pK[3] to 2, etc. Then, convert to numeric values.
+K_plotdata1 = K_plotdata1 %>%  mutate(K = row_number() - 1)
+
+K_plotdata1
+```
+
+```
+## # A tibble: 7 × 2
+##       K         P
+##   <dbl>     <dbl>
+## 1     0 0.00324
+## 2     1 0.0157
+## 3     2 0.0528
+## 4     3 0.348
+## 5     4 0.453
+## 6     5 0.127
+## 7     6 0.0000671
+```
+
+``` r
+# Make a barplot of the K estimates.
+ggplot(K_plotdata1, aes(x=K,y=P)) + geom_col()
+```
+
+![plot of chunk unnamed-chunk-10](auxiliary/guide-output/unnamed-chunk-10-1.png)
+
+#### Calculate and display predicted score distributions
+
+Plot the score densities for each of the different targets/distractor
+combinations, i.e., the probabilities of getting a particular score as a
+function of exposure duration.
+
+
+``` r
+tva_plot_score_densities(
+  tibble( nS = 6, nD = c(0,2,3,4)),
+  tva_model = tva_model1,
+  tva_fit = tva_mle_fit1,
+  xlim = c(0, 200),
+  n = 101
+)
+```
+
+![plot of chunk unnamed-chunk-11](auxiliary/guide-output/unnamed-chunk-11-1.png)
+
+Calculate the empirical score distributions for the data set including
+means and standard error of the means (SEM).
+
+
+``` r
+summary_data <- tva_data1 %>%
+  rowwise() %>% mutate(nS = sum(S), nD = sum(D), score = rowSums(R)) %>%   # Calculate the number of stimuli and distractors as well as the score in each trial
+  mutate(Display = sprintf("%dT%dD", nS-nD, nD)) %>%  # lable with the number of targets and distractors
+  group_by(condition,Display, T) %>%   # group by conditions, display labelt, and exposure duration
+  summarize(mean_score = mean(score), se_score = sd(score)/sqrt(n()))   # Calculate the mean score and the SEM of the scores
+```
+
+```
+## `summarise()` has regrouped the output.
+## ℹ Summaries were computed grouped by condition, Display, and T.
+## ℹ Output is grouped by condition and Display.
+## ℹ Use `summarise(.groups = "drop_last")` to silence this message.
+## ℹ Use `summarise(.by = c(condition, Display, T))` for per-operation grouping
+##   (`?dplyr::dplyr_by`) instead.
+```
+
+``` r
+summary_data
+```
+
+```
+## # A tibble: 9 × 5
+## # Groups:   condition, Display [9]
+##   condition Display     T mean_score se_score
+##       <int> <chr>   <dbl>      <dbl>    <dbl>
+## 1         1 6T0D       16      0.407   0.122
+## 2         2 6T0D       33      1.70    0.176
+## 3         3 6T0D       50      2.48    0.180
+## 4         4 6T0D      100      3.33    0.177
+## 5         5 6T0D      150      3.67    0.151
+## 6         6 6T0D      200      3.52    0.154
+## 7         7 2T4D      150      1.89    0.0815
+## 8         8 3T3D      150      2.67    0.0925
+## 9         9 4T2D      150      2.93    0.150
+```
+
+Calculate predicted values with custom exposure durations for each
+condition.
+
+
+``` r
+# Make a list where each element represents a condition as a lists of exposure duration for which predicted scores will be calculated.
+
+# Note that we are calculating predicted values for 3 exposure durations for Conditions 7-9 so that the predicted scores for these conditions will appear as small line segments around the single exposure duration of 150 ms in the data. Other sets of values could also have been used, e.g., the whole sequence of values between 0 and 300 ms, e.g., seq(0,300,5) as for Condition 1 (whole report).
+
+Tlist = list(
+  list(seq(0,300,5)),        # Condition 1 - range 0 - 300 ms with intervals of 5 ms
+  list(NULL),                 # Condition 2 - no time points (overlaps with condition 1)
+  list(NULL),                 # Condition 3 - no time points (overlaps with condition 1)
+  list(NULL),                 # Condition 4 - no time points (overlaps with condition 1)
+  list(NULL),                 # Condition 5 - no time points (overlaps with condition 1)
+  list(NULL),                 # Condition 6 - no time points (overlaps with condition 1)
+  list(c(140,150,160)),       # Condition 7 - 150 ms only
+  list(c(140,150,160)),       # Condition 8 - 150 ms only
+  list(c(140,150,160))        # Condition 9 - 150 ms only
+)
+
+# Calculate predicted scores based on the list of exposure durations, the data, the model, and the mle fit
+df_predictedscores = tva_predict_score_by_list(Tlist, tva_data1, tva_model1, tva_mle_fit1)
+
+# Make conditions a factor instead of an integer, i.e., for plotting purposes.
+df_predictedscores = df_predictedscores %>% mutate(condition=factor(condition)) 
+
+
+df_predictedscores
+```
+
+```
+## # A tibble: 70 × 5
+##    condition is_masked Display     T score
+##    <fct>         <dbl> <chr>   <dbl> <dbl>
+##  1 1                 0 6T0D        0 0
+##  2 1                 0 6T0D        5 0
+##  3 1                 0 6T0D       10 0
+##  4 1                 0 6T0D       15 0.307
+##  5 1                 0 6T0D       20 0.754
+##  6 1                 0 6T0D       25 1.15
+##  7 1                 0 6T0D       30 1.50
+##  8 1                 0 6T0D       35 1.80
+##  9 1                 0 6T0D       40 2.07
+## 10 1                 0 6T0D       45 2.30
+## # ℹ 60 more rows
+```
+
+Plot observed and predicted values
+
+
+``` r
+ggplot(df_predictedscores,aes(T,score,color=Display,group=Display)) + 
+  geom_line() + 
+  geom_point(aes(x=T,y=mean_score,color=Display), shape = 2, summary_data) +
+  geom_errorbar(aes(x=T,y=mean_score,ymin=mean_score-se_score,ymax=mean_score+se_score,color=Display), width = 3, summary_data) +
+  xlim(0,210) + ylim(0,4) +
+  labs(x="Exposure duration (ms)",y="Score",color="Display Type")
+```
+
+```
+## Warning: Removed 18 rows containing missing values or values outside the scale range
+## (`geom_line()`).
+```
+
+![plot of chunk unnamed-chunk-14](auxiliary/guide-output/unnamed-chunk-14-1.png)
+
+#### Bayesian estimation
+
+We now turn to fitting the model using Bayesian sampling.
+
+
+``` r
+set.seed(15673423)
+
+# tva_bayes_fit1 <- sampling(tva_model1, tva_data1, chains = 4, cores = 4, iter = 2000 ) # cores = X enables between-chain parallelization
+
+# Alternatively you can load the fitted model:
+tva_bayes_fit1 <- read_stantva_fit("auxiliary/fits/tva_bayes_fit1_260518.rds")
+```
+
+```
+## Read auxiliary/fits/tva_bayes_fit1_260518.rds...
+```
+
+``` r
+tva_bayes_fit1
+```
+
+```
+## StanTVA model with 5 free parameter(s), fitted with 4  chains, each with iter=2000; warmup=1000; thin=1
+##
+## Model configuration:
+## locations = 6
+## task = "pr"
+## regions = list()
+## C_mode = "equal"
+## w_mode = "locations"
+## t0_mode = "constant"
+## K_mode = "free"
+## max_K = 6
+## parallel = FALSE
+## save_log_lik = FALSE
+## priors = FALSE
+## sanity_checks = TRUE
+## debug_neginf_loglik = FALSE
+```
+
+```
+## Warning: Unknown or uninitialised column: `param`.
+```
+
+```
+##
+## Global parameters:
+##        mean se_mean    sd  2.5%   25%   50%    75%  97.5%   n_eff Rhat
+## C     99.89    0.27 14.42 73.30 89.74 99.04 109.20 130.18 2900.20    1
+## w[1]   0.21    0.00  0.02  0.17  0.19  0.21   0.22   0.25 6161.51    1
+## w[2]   0.08    0.00  0.01  0.06  0.08  0.08   0.09   0.11 4426.05    1
+## w[3]   0.04    0.00  0.01  0.03  0.04  0.04   0.05   0.06 4887.39    1
+## w[4]   0.27    0.00  0.03  0.22  0.25  0.27   0.28   0.32 5426.28    1
+## w[5]   0.17    0.00  0.02  0.14  0.16  0.17   0.18   0.21 5374.71    1
+## w[6]   0.22    0.00  0.02  0.18  0.21  0.22   0.24   0.27 5599.59    1
+## pK[1]  0.01    0.00  0.01  0.00  0.00  0.01   0.02   0.03 3876.18    1
+## pK[2]  0.02    0.00  0.01  0.00  0.01  0.02   0.03   0.05 5816.49    1
+## pK[3]  0.07    0.00  0.03  0.02  0.05  0.07   0.09   0.14 3571.15    1
+## pK[4]  0.34    0.00  0.05  0.24  0.30  0.34   0.38   0.45 5032.50    1
+## pK[5]  0.41    0.00  0.06  0.29  0.37  0.41   0.45   0.53 4845.27    1
+## pK[6]  0.10    0.00  0.05  0.01  0.06  0.09   0.13   0.21 3486.53    1
+## pK[7]  0.05    0.00  0.05  0.00  0.02  0.04   0.08   0.17 3207.61    1
+## t0    10.96    0.04  1.93  6.49  9.90 11.25  12.37  13.88 2875.85    1
+## alpha  0.09    0.00  0.05  0.02  0.06  0.08   0.11   0.20 4361.76    1
+```
+
+Plot histograms of the Bayesian samples for all parameters.
+
+
+``` r
+plot(tva_bayes_fit1, plotfun = "hist", pars = "theta", include = FALSE)
+```
+
+```
+## `stat_bin()` using `bins = 30`. Pick better value `binwidth`.
+```
+
+![plot of chunk unnamed-chunk-16](auxiliary/guide-output/unnamed-chunk-16-1.png)
+
+We make a trace plot of the chains to validate the sampling process.
+Here we are looking for whether the chains are (1) Stationary, i.e., the
+chains should look like a stationary, horizontal "fuzzy caterpillar"
+with no upward or downward trends over time. (2) Mixing: The chains
+should rapidly oscillate and cross over each other, indicating the
+sampler is efficiently moving through the parameter space. Long, flat,
+snake-like trails indicate poor mixing.
+
+
+``` r
+plot(tva_bayes_fit1, plotfun = "trace", pars = "theta", include = FALSE)
+```
+
+![plot of chunk unnamed-chunk-17](auxiliary/guide-output/unnamed-chunk-17-1.png)
+
+#### Output files
+
+Run the following commands to save the data, model, and fits locally.
+The vignette does not write these files when it renders.
+
+
+``` r
+time_now = format(Sys.time(), "%y%m%d_%H.%M.%S")
+
+write_tva_data(tva_data1, paste0("tva_data1_",time_now,".dat"))   # Save tva data in .dat format
+
+write_stantva_model(tva_model1, paste0("tva_model1_",time_now,".stan"))   # Save the tva model
+
+write_stantva_fit(tva_mle_fit1, paste0("tva_mle_fit1_",time_now,".rds"))   # Save the MLE fit
+
+write_stantva_fit(tva_bayes_fit1, paste0("tva_bayes_fit1_",time_now,".rds"))   # Save the Bayesian model fit
+```
+
+![Figure 2: Stimulus displays in partial report experiment with constant
+exposure duration.](auxiliary/figures/Figure_2_PR_paradigm.pdf)
+
+### Partial report with constant exposure duration
+
+RStanTVA can be used to estimate parameters in studies of patients with
+attentional disorders, we make use of an example set of data
+(`partial-report-constant-duration.dat`) kindly provided
+by Polly Pears and John Duncan (MRC-CBU, Cambridge). The task is partial
+report, where the task was to report black letters (targets) among white
+letters (distractors), see Figure 2.
+
+Six different display locations were used, organized in two vertical
+columns symmetrically to the left and right of fixation. Five different
+trial types were used: (1) three targets alone to the left, (2) three
+targets alone to the right, (3) three targets to the left and three
+distractors to the right, (4) three targets to the right and three
+distractors to the left, and (5) three targets to the left together with
+three targets to the right. The five different trial types are shown in
+Figure 2 goint from the left to the right panel. Exposures were constant
+at 150 ms, and no post mask was used. In the following the different
+display locations will be numbered from 1-3 for the letters to the left
+going from top to bottom, and from 4-6 for the letters to the right,
+again going from the top to the bottom.
+
+We setup a model with fixed $t_0 \equiv 0$ since exposure duration, $t$,
+is not varied. Instead $C$ is fitted and $A=C(t-t_0+\mu)$ may be used as
+an estimate of the amount of processing done during $t$. Since we are
+not able to separate $t$, $t_0$, and $\mu$, we replace them by the
+effective exposure duration $\tau = t-t_0+\mu$ so that $A=C \tau$ . We
+estimate $K$ with a Bernoulli distribution, i.e., a mixture of two
+neighboring integers.
+
+
+``` r
+tva_model2 <- stantva_model(
+  locations = 6,
+  task = "pr",
+  C_mode = "equal",
+  w_mode = "locations",
+  t0_mode = "constant",
+  K_mode = "bernoulli",
+  fixed = list(t0=0),
+  priors = NULL,
+  sanity_check = TRUE
+)
+```
+
+The data set is loaded.
+
+
+``` r
+tva_data2 = read_tva_data("auxiliary/data/partial-report-constant-duration.dat")
+
+tva_data2 = as.tva_data(tva_data2)	# add tva.data as format for the data frame
+
+tva_data2 = tva_data2 %>% mutate(is_masked = 0, .after=condition)	# Creating a column indicating the stimuli were masked (0) in all conditioned.
+
+tva_data2		# View data
+```
+
+```
+## # A tibble: 215 × 10
+##    condition is_masked items[,1] report    S[,1] D[,1]     T R[,1]     E     I
+##        <int>     <dbl> <chr>     <list>    <int> <int> <dbl> <int> <int> <int>
+##  1         5         0 N         <chr [5]>     1     0   150     1     0    26
+##  2         3         0 Z         <chr [2]>     1     0   150     1     0    26
+##  3         3         0 H         <chr [3]>     1     0   150     1     0    26
+##  4         2         0 <NA>      <chr [3]>     0     0   150     0     0    26
+##  5         5         0 L         <chr [4]>     1     0   150     1     0    26
+##  6         1         0 F         <chr [3]>     1     0   150     1     0    26
+##  7         5         0 D         <chr [5]>     1     0   150     1     0    26
+##  8         1         0 Q         <chr [3]>     1     0   150     1     0    26
+##  9         3         0 L         <chr [2]>     1     0   150     1     0    26
+## 10         2         0 <NA>      <chr [3]>     0     0   150     0     0    26
+## # ℹ 205 more rows
+## # ℹ 4 more variables: items[2:6] <chr>, S[2:6] <int>, D[2:6] <int>,
+## #   R[2:6] <int>
+```
+
+#### Maximum likelihood estimation (MLE)
+
+The model is fitted to the data to get maximum likelihood estimates.
+
+
+``` r
+tva_mle_fit2 = optimizing(tva_model2,tva_data2)
+```
+
+The parameter values are extracted and placed in a data frame.
+
+
+``` r
+par_data2 = enframe(tva_mle_fit2$par, name = "parameter")   # Make a data frame with the parameter estimates
+
+t = mean(tva_data2$T)   # fixed exposure duration in seconds
+
+t0_value <- par_data2 %>% filter(parameter == "t0") %>% pull(value)	  # get the t0 value from the parameter data frame.
+
+mu_value = 0	  # We abitrially set mu to 0 similarly as we fixed t_0 at 0.
+
+tau = t-t0_value+mu_value   # We calculate tau, the effective exposure duration.
+
+# Calculate A values from C and t0
+par_data2 <- par_data2 %>%   
+	mutate(
+		value = if_else(str_starts(parameter, "C"), value * tau/1000, value),    # tau is scaled from ms to seconds.
+    parameter = if_else(str_starts(parameter, "C"), str_replace(parameter, "^C", "A"), parameter)
+	)
+
+par_data2
+```
+
+```
+## # A tibble: 10 × 2
+##    parameter   value
+##    <chr>       <dbl>
+##  1 A         13.0
+##  2 w[1]       0.253
+##  3 w[2]       0.118
+##  4 w[3]       0.0575
+##  5 w[4]       0.343
+##  6 w[5]       0.152
+##  7 w[6]       0.0759
+##  8 K          5.62
+##  9 alpha      0.507
+## 10 t0         0
+```
+
+#### Display parameter estimates
+
+Plot the attention weights, $w$, for each display location.
+
+
+``` r
+# Calculate the display locations of the letter stimuli.
+display_locations_x = c(-50,-50,-50,50,50,50)
+display_locations_y = c(50,0,-50,50,0,-50)
+
+# Extract the w-values from the set of parameters.
+w_plotdata2 = par_data2 %>% 
+  filter(grepl("w",parameter)) %>% 
+  mutate(x=display_locations_x, y=display_locations_y, .before=value)
+w_plotdata2
+```
+
+```
+## # A tibble: 6 × 4
+##   parameter     x     y  value
+##   <chr>     <dbl> <dbl>  <dbl>
+## 1 w[1]        -50    50 0.253
+## 2 w[2]        -50     0 0.118
+## 3 w[3]        -50   -50 0.0575
+## 4 w[4]         50    50 0.343
+## 5 w[5]         50     0 0.152
+## 6 w[6]         50   -50 0.0759
+```
+
+``` r
+# Plot the parameter values where the size of each symbol indicates the weight.
+ggplot(w_plotdata2,aes(x,y,size=value)) + 
+  geom_point() + 
+  scale_size(range = c(0, 7)) + 
+  labs(size="w") +
+  theme(aspect.ratio = 1)
+```
+
+![plot of chunk unnamed-chunk-23](auxiliary/guide-output/unnamed-chunk-23-1.png)
+
+#### Calculate and display predicted values
+
+
+``` r
+# List for each condition of lists of exposure duration for which predicted scores will be calculated 
+Tlist = list(
+  list(150),        # Condition 1 - range 0 - 300 ms with intervals of 20 ms
+  list(150),                 # Condition 2 - no time points (overlaps with condition 1)
+  list(150),                 # Condition 3 - no time points (overlaps with condition 1)
+  list(150),                 # Condition 4 - no time points (overlaps with condition 1)
+  list(150)                 # Condition 5 - no time points (overlaps with condition 1)
+	)
+
+predicted_values = tva_predict_score_by_list(Tlist, tva_data2, tva_model2, tva_mle_fit2) %>% 
+	mutate(condition=factor(condition))  # Make conditions a factor instead of an integer, i.e., for plotting purposes.
+
+predicted_values
+```
+
+```
+## # A tibble: 5 × 5
+##   condition is_masked Display     T score
+##   <fct>         <dbl> <chr>   <dbl> <dbl>
+## 1 1                 0 3T0D      150  2.80
+## 2 2                 0 3T0D      150  2.79
+## 3 3                 0 3T3D      150  2.48
+## 4 4                 0 3T3D      150  2.61
+## 5 5                 0 6T0D      150  4.67
+```
+
+We calculate a summary of the data set including empirical mean and SEM
+for each experimental condition.
+
+
+``` r
+tva_data2_summary <- tva_data2 %>%
+  rowwise() %>% 
+	mutate(
+  	nS = sum(S),
+  	nD = sum(D),
+  	Display = sprintf("%dT%dD", nS-nD, nD),
+  	score = sum(R)
+  	) %>%
+  group_by(condition,is_masked,Display, T) %>%
+  summarize(mean_score = mean(score), se_score = sd(score)/sqrt(n())) %>% 
+	mutate(condition=factor(condition))
+```
+
+```
+## `summarise()` has regrouped the output.
+## ℹ Summaries were computed grouped by condition, is_masked, Display, and T.
+## ℹ Output is grouped by condition, is_masked, and Display.
+## ℹ Use `summarise(.groups = "drop_last")` to silence this message.
+## ℹ Use `summarise(.by = c(condition, is_masked, Display, T))` for per-operation
+##   grouping (`?dplyr::dplyr_by`) instead.
+```
+
+``` r
+tva_data2_summary
+```
+
+```
+## # A tibble: 5 × 6
+## # Groups:   condition, is_masked, Display [5]
+##   condition is_masked Display     T mean_score se_score
+##   <fct>         <dbl> <chr>   <dbl>      <dbl>    <dbl>
+## 1 1                 0 3T0D      150       2.95   0.0325
+## 2 2                 0 3T0D      150       2.9    0.0480
+## 3 3                 0 3T3D      150       2.44   0.0991
+## 4 4                 0 3T3D      150       2.68   0.0687
+## 5 5                 0 6T0D      150       4.32   0.148
+```
+
+Plot the observed and predicted scores for each experimental condition.
+
+
+``` r
+predicted_values = predicted_values %>% mutate(Type="Predicted") %>% rename(mean_score=score)
+tva_data2_summary = tva_data2_summary %>% mutate(Type="Observed")
+
+plotdata2a = bind_rows(predicted_values,tva_data2_summary)
+plotdata2a
+```
+
+```
+## # A tibble: 10 × 7
+##    condition is_masked Display     T mean_score Type      se_score
+##    <fct>         <dbl> <chr>   <dbl>      <dbl> <chr>        <dbl>
+##  1 1                 0 3T0D      150       2.80 Predicted  NA
+##  2 2                 0 3T0D      150       2.79 Predicted  NA
+##  3 3                 0 3T3D      150       2.48 Predicted  NA
+##  4 4                 0 3T3D      150       2.61 Predicted  NA
+##  5 5                 0 6T0D      150       4.67 Predicted  NA
+##  6 1                 0 3T0D      150       2.95 Observed    0.0325
+##  7 2                 0 3T0D      150       2.9  Observed    0.0480
+##  8 3                 0 3T3D      150       2.44 Observed    0.0991
+##  9 4                 0 3T3D      150       2.68 Observed    0.0687
+## 10 5                 0 6T0D      150       4.32 Observed    0.148
+```
+
+``` r
+ggplot(plotdata2a, aes(condition, mean_score, fill=Type, ymin=mean_score-se_score,ymax=mean_score+se_score )) + 
+	geom_col(position = 'dodge') + 
+	geom_errorbar(width = .2,position=position_dodge(.9)) +
+	labs(x="Condition", y="Mean Score")
+```
+
+![plot of chunk unnamed-chunk-26](auxiliary/guide-output/unnamed-chunk-26-1.png)
+
+Plot the relation between observed and predicted scores.
+
+
+``` r
+plotdata2b = plotdata2a %>% 
+	select(condition,Type,mean_score) %>% 
+	pivot_wider(condition,names_from = Type, values_from=mean_score)
+```
+
+```
+## Warning: Specifying the `id_cols` argument by position was deprecated in tidyr 1.3.0.
+## ℹ Please explicitly name `id_cols`, like `id_cols = condition`.
+## Call `lifecycle::last_lifecycle_warnings()` to see where this warning was
+## generated.
+```
+
+``` r
+correlation = round( cor(plotdata2b$Observed,plotdata2b$Predicted), 2)	# Calculate the correlation between observed and predicted values
+
+limits <- plotdata2b %>% ungroup() %>% select(Observed, Predicted) %>% unlist() %>% range()		# Calculate the limits of the two axis in the plot
+
+ggplot(plotdata2b,aes(Observed,Predicted)) + 
+	geom_point() + 
+	geom_abline(slope=1,intercept = 0) +
+	annotate("text", x = limits[1]*1.1, y = limits[2]*.95, label = TeX(paste0("$r = ",correlation,"$"))) + 
+	coord_fixed(ratio = 1, xlim=limits, ylim=limits)
+```
+
+![plot of chunk unnamed-chunk-27](auxiliary/guide-output/unnamed-chunk-27-1.png)
+
+#### Bayesian estimation
+
+We then fit the model using Bayesian sampling.
+
+
+``` r
+set.seed(15673423)
+
+# tva_bayes_fit2 <- sampling(tva_model2, tva_data2, chains = 4, cores = 4, iter = 2000 ) # cores = X enables between-chain parallelization
+# write_stantva_fit(tva_bayes_fit2, "auxiliary/fits/tva_bayes_fit2_260620.rds")
+
+# Alternatively you can load the fitted model:
+tva_bayes_fit2 <- read_stantva_fit("auxiliary/fits/tva_bayes_fit2_260620.rds")
+```
+
+```
+## Read auxiliary/fits/tva_bayes_fit2_260620.rds...
+```
+
+``` r
+tva_bayes_fit2
+```
+
+```
+## StanTVA model with 5 free parameter(s), fitted with 4  chains, each with iter=2000; warmup=1000; thin=1
+##
+## Model configuration:
+## locations = 6
+## task = "pr"
+## regions = list()
+## C_mode = "equal"
+## w_mode = "locations"
+## t0_mode = "constant"
+## K_mode = "bernoulli"
+## max_K = 6
+## fixed = list(t0 = 0)
+## parallel = TRUE
+## save_log_lik = FALSE
+## sanity_checks = TRUE
+## debug_neginf_loglik = FALSE
+```
+
+```
+## Warning: Unknown or uninitialised column: `param`.
+```
+
+```
+##
+## Global parameters:
+##        mean se_mean   sd  2.5%   25%   50%   75%  97.5%   n_eff Rhat
+## C     83.73    0.17 8.01 70.03 78.18 83.02 88.65 101.17 2116.54    1
+## w[1]   0.24    0.00 0.04  0.18  0.22  0.24  0.27   0.32 2692.30    1
+## w[2]   0.12    0.00 0.02  0.09  0.11  0.12  0.13   0.16 3019.64    1
+## w[3]   0.06    0.00 0.01  0.04  0.05  0.06  0.07   0.08 2758.35    1
+## w[4]   0.33    0.00 0.05  0.24  0.30  0.33  0.36   0.43 2912.23    1
+## w[5]   0.16    0.00 0.02  0.12  0.14  0.16  0.17   0.20 2449.08    1
+## w[6]   0.09    0.00 0.01  0.07  0.08  0.09  0.10   0.11 2432.06    1
+## K      5.64    0.00 0.20  5.26  5.49  5.64  5.79   5.98 1699.37    1
+## t0     0.00     NaN 0.00  0.00  0.00  0.00  0.00   0.00     NaN  NaN
+## alpha  0.52    0.00 0.13  0.30  0.43  0.52  0.60   0.81 3231.50    1
+```
+
+```
+## Warning in .local(x, ...): A parameter has not converged but may still be
+## acceptable (1.05 ≤ Rhat < 1.1): NA
+```
+
+```
+## Warning in .local(x, ...): A parameter has not converged (Rhat ≥ 1.1): NA
+```
+
+Plot the Bayesian samples.
+
+
+``` r
+plot(tva_bayes_fit2, plotfun = "hist", pars = "theta", include = FALSE)
+```
+
+```
+## `stat_bin()` using `bins = 30`. Pick better value `binwidth`.
+```
+
+![plot of chunk unnamed-chunk-29](auxiliary/guide-output/unnamed-chunk-29-1.png)
+
+To check validate the sampling process, we make a trace plot of the
+chains. Again, we are looking for whether the chains are (1) Stationary,
+i.e., the chains should look like a stationary, horizontal "fuzzy
+caterpillar" with no upward or downward trends over time. (2) Mixing:
+The chains should rapidly oscillate and cross over each other,
+indicating the sampler is efficiently moving through the parameter
+space. Long, flat, snake-like trails indicate poor mixing.
+
+
+``` r
+plot(tva_bayes_fit2, plotfun = "trace", pars = "theta", include = FALSE)
+```
+
+![plot of chunk unnamed-chunk-30](auxiliary/guide-output/unnamed-chunk-30-1.png)
+
+![Figure 3: Stimulus displays in whole report with neglect patience.
+Masks are indicated by \#
+symbols.](auxiliary/figures/visual-neglect-wr.png)
+
+### Whole and partial report with patient with left visual neglect
+
+Two data sets from whole and partial report testing of a patient
+suffering from left visual neglect, kindly provided by Thomas Habekost
+(Department of Psychology, University of Copenhagen), is also available
+(data files `visual-neglect-wr.dat` and `visual-neglect-pr.dat`,
+respectively).
+
+#### Whole report
+
+We first setup the model for the whole report data set with 10 display
+locations in two columns to the left and right of fixation each
+containing 5 letters (see Figure 3). The exposure duration was varied
+between 70 and 200 ms. We fit a $C$ parameter for each hemifield, an
+attention weight, $w$, for each of the 10 locations, two $t_0$
+values–one for masked and one for unmasked displays, and one Bernoulli
+distributed $K$ parameter (taking on two neighboring values, e.g.,
+$K = 3.76$ meaning $K=3$ with probability $1 - .76=.24$ and $K=4$ with
+probability $.76$. To be able to fit trials with and without masks
+simultaneously, we set up priors for $t_0$ of both the intercept (masked
+trials) and for a regressor (unmasked trials). The priors are set to be
+$\mathcal{N}(50, 15^2)$ and $\mathcal{N}(200, 10^2)$ distributed,
+respectively.
+
+
+``` r
+priors_3WR <- 
+	prior(normal(50, 15), dpar = t0, class=b, coef = "Intercept") +
+	prior(normal(200, 10),  dpar = t0, class=b, coef = "")
+
+tva_model3WR <- stantva_model(
+  formula = list(
+    t0 ~ 1 + is_masked
+  ),
+  locations = 10,
+  task = "wr",
+	regions = list(1:5,6:10),
+  C_mode = "regions",
+  w_mode = "locations",
+  t0_mode = "constant",
+  K_mode = "bernoulli",
+  priors = priors_3WR,
+  sanity_check = TRUE
+)
+
+tva_model3WR
+```
+
+```
+## StanTVA model with 4 free parameter(s) and the following configuration:
+##   - formula = list(t0 ~ 1 + is_masked)
+##   - locations = 10
+##   - task = "wr"
+##   - regions = list(1:5, 6:10)
+##   - C_mode = "regions"
+##   - w_mode = "locations"
+##   - t0_mode = "constant"
+##   - K_mode = "bernoulli"
+##   - max_K = 10
+##   - save_log_lik = FALSE
+##   - priors = prior(normal(50, 15), coef = Intercept, dpar = t0) +
+##       prior(normal(200, 10), dpar = t0)
+##   - sanity_checks = TRUE
+##   - debug_neginf_loglik = FALSE
+```
+
+We load the data set.
+
+
+``` r
+tva_data3WR = read_tva_data("auxiliary/data/visual-neglect-wr.dat")
+
+tva_data3WR = as.tva_data(tva_data3WR)	# add tva.data as format for the data frame
+
+tva_data3WR$T = round(tva_data3WR$T, -1)	# Round exposure duration to nearest 10 ms.
+
+tva_data3WR = tva_data3WR %>% mutate(is_masked = (condition%%2)*-1, .after=condition)	# Calculate a column separating masked (0 for conditions 2, 4, ..., 12) and unmasked (-1 for conditions 1, 3, ..., 11) trials.
+
+tva_data3WR	   # View data
+```
+
+```
+## # A tibble: 480 × 10
+##    condition is_masked items[,1] report    S[,1] D[,1]     T R[,1]     E     I
+##        <int>     <dbl> <chr>     <list>    <int> <int> <dbl> <int> <int> <int>
+##  1         3        -1 L         <chr [1]>     1     0   130     1     0    26
+##  2        12         0 <NA>      <chr [1]>     0     0   200     0     0    26
+##  3         1        -1 W         <chr [1]>     1     0    70     1     0    26
+##  4        10         0 <NA>      <chr [0]>     0     0   130     0     0    26
+##  5         4         0 K         <chr [0]>     1     0   130     0     0    26
+##  6         6         0 T         <chr [1]>     1     0   200     1     0    26
+##  7         2         0 H         <chr [0]>     1     0    70     0     0    26
+##  8         5        -1 B         <chr [1]>     1     0   200     0     0    26
+##  9         9        -1 <NA>      <chr [2]>     0     0   130     0     0    26
+## 10         7        -1 <NA>      <chr [1]>     0     0    70     0     1    26
+## # ℹ 470 more rows
+## # ℹ 4 more variables: items[2:10] <chr>, S[2:10] <int>, D[2:10] <int>,
+## #   R[2:10] <int>
+```
+
+#### Maximum likelihood estimation (MLE)
+
+The model is fitted to the data to get maximum likelihood estimates.
+
+
+``` r
+# Get maximum likelihood estimates.
+tva_mle_fit3WR = optimizing(tva_model3WR,tva_data3WR)
+
+
+#Extract the parameter values and place them in a data frame
+par_data3WR = enframe(tva_mle_fit3WR$par, name = "parameter")
+
+par_data3WR
+```
+
+```
+## # A tibble: 15 × 2
+##    parameter       value
+##    <chr>           <dbl>
+##  1 C[1]         5.41e+ 0
+##  2 C[2]         9.32e+ 0
+##  3 w[1]         9.52e- 1
+##  4 w[2]         4.38e- 2
+##  5 w[3]         3.87e- 3
+##  6 w[4]         1.56e-20
+##  7 w[5]         5.78e-21
+##  8 w[6]         5.94e- 5
+##  9 w[7]         9.57e- 7
+## 10 w[8]         1.35e- 7
+## 11 w[9]         5.51e-21
+## 12 w[10]        1.35e- 7
+## 13 K            2.69e+ 0
+## 14 t0_Intercept 2.24e+ 1
+## 15 t0_is_masked 1.87e+ 2
+```
+
+Note that a `t0[n]` value is calculated for every trial $n$ from the
+`t0_Intercept`, i.e., the $t_0$ value when the display is masked and
+`t0_is_masked`, i.e., when it is unmasked.
+
+#### Display parameter estimates
+
+Plot the attention weights, $w$, for each display location.
+
+
+``` r
+# Calculate the display locations of the letter stimuli
+display_locations_x = c(-50,-50,-50,-50,-50,50,50,50,50,50)
+display_locations_y = c(100,50,0,-50,-100,100,50,0,-50,-100)
+
+# Extract the w-values from the set of parameters
+w_plotdata3WR = par_data3WR %>% 
+  filter(grepl("w",parameter)) %>% 
+  mutate(x=display_locations_x, y=display_locations_y, .before=value)
+w_plotdata3WR
+```
+
+```
+## # A tibble: 10 × 4
+##    parameter     x     y    value
+##    <chr>     <dbl> <dbl>    <dbl>
+##  1 w[1]        -50   100 9.52e- 1
+##  2 w[2]        -50    50 4.38e- 2
+##  3 w[3]        -50     0 3.87e- 3
+##  4 w[4]        -50   -50 1.56e-20
+##  5 w[5]        -50  -100 5.78e-21
+##  6 w[6]         50   100 5.94e- 5
+##  7 w[7]         50    50 9.57e- 7
+##  8 w[8]         50     0 1.35e- 7
+##  9 w[9]         50   -50 5.51e-21
+## 10 w[10]        50  -100 1.35e- 7
+```
+
+``` r
+# Plot the parameter values where the size of each symbol indicates the weight
+ggplot(w_plotdata3WR,aes(x,y,size=value)) + 
+  geom_point() + 
+  scale_size(range = c(0, 7)) + 
+  labs(size="w") +
+  theme(aspect.ratio = 1)
+```
+
+![plot of chunk unnamed-chunk-34](auxiliary/guide-output/unnamed-chunk-34-1.png)
+
+Predicted scores are calculated.
+
+
+``` r
+# List for each condition of lists of exposure duration for which predicted scores will be calculated 
+Tlist = list(
+  list(seq(0,200,1)),        # Condition 1 - range 0 - 200 ms with intervals of 5 ms	(left unmasked)
+  list(seq(0,200,1)),        # Condition 2 - range 0 - 200 ms with intervals of 5 ms	(left masked)
+  list(NULL),                 # Condition 3 - no time points (overlaps with condition 1)
+  list(NULL),                 # Condition 4 - no time points (overlaps with condition 2)
+  list(NULL),                 # Condition 5 - no time points (overlaps with condition 1)
+  list(NULL),                 # Condition 6 - no time points (overlaps with condition 2)
+  list(seq(0,200,1)),        # Condition 7 - range 0 - 200 ms with intervals of 5 ms	(right unmasked)
+  list(seq(0,200,1)),        # Condition 8 - range 0 - 200 ms with intervals of 5 ms	(right masked)
+  list(NULL),                 # Condition 9 - no time points (overlaps with condition 7)
+  list(NULL),                 # Condition 10 - no time points (overlaps with condition 8)
+  list(NULL),                 # Condition 11 - no time points (overlaps with condition 7)
+  list(NULL)                 # Condition 12 - no time points (overlaps with condition 8)
+)
+
+df_predictedscores = tva_predict_score_by_list(Tlist, tva_data3WR, tva_model3WR, tva_mle_fit3WR)
+
+df_predictedscores = df_predictedscores %>% 
+	mutate(
+		side = if_else(condition<=6, "LEFT","RIGHT"),
+		condition=factor(condition),  # Make conditions a factor instead of an integer
+		is_masked = factor(is_masked),
+		is_masked = fct_relevel(is_masked,"0")
+		)
+	
+
+df_predictedscores
+```
+
+```
+## # A tibble: 804 × 6
+##    condition is_masked Display     T score side
+##    <fct>     <fct>     <chr>   <dbl> <dbl> <chr>
+##  1 1         -1        5T0D        0 0.615 LEFT
+##  2 1         -1        5T0D        1 0.617 LEFT
+##  3 1         -1        5T0D        2 0.619 LEFT
+##  4 1         -1        5T0D        3 0.622 LEFT
+##  5 1         -1        5T0D        4 0.624 LEFT
+##  6 1         -1        5T0D        5 0.627 LEFT
+##  7 1         -1        5T0D        6 0.629 LEFT
+##  8 1         -1        5T0D        7 0.631 LEFT
+##  9 1         -1        5T0D        8 0.634 LEFT
+## 10 1         -1        5T0D        9 0.636 LEFT
+## # ℹ 794 more rows
+```
+
+#### Calculate and display observed and predicted values
+
+A summary of data is calculated.
+
+
+``` r
+tva_data3WR_summary <- tva_data3WR %>%
+  rowwise() %>% 
+	mutate(
+  	nS = sum(S),
+  	nD = sum(D),
+  	Display = sprintf("%dT%dD", nS-nD, nD),
+  	score = sum(R),
+  	side = case_when(as.numeric(condition)<=6 ~ "LEFT", TRUE ~ "RIGHT"),
+  	) %>% 
+	group_by(condition,Display, side, is_masked,T) %>%
+  summarise(mean_score = mean(score), se_score = sd(score)/sqrt(n())) %>% 
+	mutate(condition=factor(condition),
+		is_masked = factor(is_masked),
+		is_masked = fct_relevel(is_masked,"0")
+	)
+```
+
+```
+## `summarise()` has regrouped the output.
+## ℹ Summaries were computed grouped by condition, Display, side, is_masked, and
+##   T.
+## ℹ Output is grouped by condition, Display, side, and is_masked.
+## ℹ Use `summarise(.groups = "drop_last")` to silence this message.
+## ℹ Use `summarise(.by = c(condition, Display, side, is_masked, T))` for
+##   per-operation grouping (`?dplyr::dplyr_by`) instead.
+```
+
+``` r
+tva_data3WR_summary
+```
+
+```
+## # A tibble: 12 × 7
+## # Groups:   condition, Display, side, is_masked [12]
+##    condition Display side  is_masked     T mean_score se_score
+##    <fct>     <chr>   <chr> <fct>     <dbl>      <dbl>    <dbl>
+##  1 1         5T0D    LEFT  -1           70      0.7     0.0734
+##  2 2         5T0D    LEFT  0            70      0.25    0.0693
+##  3 3         5T0D    LEFT  -1          130      0.8     0.0816
+##  4 4         5T0D    LEFT  0           130      0.6     0.0784
+##  5 5         5T0D    LEFT  -1          200      0.925   0.104
+##  6 6         5T0D    LEFT  0           200      0.625   0.0775
+##  7 7         5T0D    RIGHT -1           70      0.85    0.0764
+##  8 8         5T0D    RIGHT 0            70      0.375   0.0775
+##  9 9         5T0D    RIGHT -1          130      0.875   0.0639
+## 10 10        5T0D    RIGHT 0           130      0.8     0.0641
+## 11 11        5T0D    RIGHT -1          200      1.05    0.0615
+## 12 12        5T0D    RIGHT 0           200      0.925   0.0422
+```
+
+The observed and predicted scores are plotted together as a function of
+exposure duration, side of presentation, and whether th display was
+masked (0)( or not (-1).
+
+
+``` r
+ggplot(tva_data3WR_summary,aes(T,mean_score,color=side,linetype=is_masked)) + 
+	geom_line(aes(T,y=score,color=side,linetype=is_masked), df_predictedscores) +
+	geom_point(aes(x=T,y=mean_score,color=side, shape = is_masked)) +
+	geom_errorbar(aes(x=T,y=mean_score,ymin=mean_score-se_score,ymax=mean_score+se_score,color=side), width = 3) +
+	xlim(0,220) + ylim(0,1.5) +
+	labs(x="Exposure duration (ms)",y="Score",color="Display Type",shape="Masked", linetype="Masked") +
+	facet_grid(side ~ is_masked)
+```
+
+![plot of chunk unnamed-chunk-37](auxiliary/guide-output/unnamed-chunk-37-1.png)
+
+Alternatively you can also plot the masked and non-masked results
+together. By adding the $t_0$ estimate for the unmasked display to the
+exposure duration. The idea is that the increase in $t_0$ may be
+interpreted as an increase in the effective exposure duration (cf.
+Shibuya & Bundesen, 1988).
+
+
+``` r
+t0_unmasked = par_data3WR %>% filter(parameter=="t0_is_masked") %>% pull(value)
+
+tva_data3WR_summary_ED = tva_data3WR_summary %>% 
+	mutate(effectiveT = if_else(is_masked==0, T, T+t0_unmasked))
+
+df_predictedscores_ED = df_predictedscores %>% 
+	mutate(effectiveT = if_else(is_masked==0, T, T+t0_unmasked))
+
+ggplot(tva_data3WR_summary_ED,aes(effectiveT,mean_score,color=side)) + 
+	geom_line(aes(effectiveT,y=score,color=side), df_predictedscores_ED) +
+	geom_point(aes(x=effectiveT,y=mean_score,color=side, shape = is_masked)) +
+	geom_errorbar(aes(x=effectiveT,y=mean_score,ymin=mean_score-se_score,ymax=mean_score+se_score,color=side), width = 3) +
+	xlim(0,400) + ylim(0,1.5) +
+	labs(x="Exposure duration (ms)",y="Score",color="Display Type",shape="Masked")
+```
+
+![plot of chunk unnamed-chunk-38](auxiliary/guide-output/unnamed-chunk-38-1.png)
+
+![Figure 4: Stimulus displays in partial report with a neglect
+patience.](auxiliary/figures/visual-neglect-pr.png)
+
+#### Partial report
+
+We then set up a model for the partial report data set from the same
+patient with left visual neglect. Four display locations were used at
+the corners of an imaginary square around fixation (see Figure 4). One
+or two letters were presented in each trial. If one letter was presented
+it was always in the target color (e.g., green, see left panel in Figure
+4). When two letters were presented (1) two would be in the target color
+(whole report) or partial report: one in the target color and one in the
+distractor color (e.g., red) (partial report). When two letters were
+presented they were either located beside each other (middle panel) or
+on top of each other (right panel). The exposure duration was kept
+constant at 120 ms in all experimental conditions. We fit two
+$s=\eta \beta$ parameters, one for each hemifield (cf. The model and the
+parameters section above), an attention weight, $w$, for each of the 10
+stimulus locations. Both $t_0$, and the $K$ parameter were kept constant
+at $0\,ms$, and $4\,items$, respectively. As in the partial report
+experiment above with constant exposure duration, we used $A=s \tau$ as
+an estimate of the amount of processing done during the effective
+exposure duration $\tau = t-t_0$ .
+
+
+``` r
+tva_model3PR <- stantva_model(
+  locations = 4,
+  task = "pr",
+  regions = list( c(1,2), c(3,4) ),
+  C_mode = "regions",
+  w_mode = "locations",
+  t0_mode = "constant",
+  K_mode = "bernoulli",
+  fixed = list(t0=0, K=4),
+  priors = NULL,
+  sanity_check = TRUE
+	)
+```
+
+We load the data set.
+
+
+``` r
+tva_data3PR = read_tva_data("auxiliary/data/visual-neglect-pr.dat")
+
+tva_data3PR = as.tva_data(tva_data3PR)	# add tva.data as format for the data frame
+
+tva_data3PR$T = round(tva_data3PR$T, -1)	# Round exposure duration to nearest 10 ms.
+
+tva_data3PR = tva_data3PR %>% mutate(is_masked = 0, .after=condition)	# Creating a column indicating the stimuli were masked (0) in all conditioned.
+
+tva_data3PR 	 # View data
+```
+
+```
+## # A tibble: 640 × 10
+##    condition is_masked items[,1] report    S[,1] D[,1]     T R[,1]     E     I
+##        <int>     <dbl> <chr>     <list>    <int> <int> <dbl> <int> <int> <int>
+##  1         5         0 X         <chr [0]>     1     0   120     0     0    26
+##  2        14         0 L         <chr [0]>     1     0   120     0     0    26
+##  3        13         0 H         <chr [1]>     1     0   120     0     0    26
+##  4        10         0 <NA>      <chr [0]>     0     0   120     0     0    26
+##  5         8         0 <NA>      <chr [1]>     0     0   120     0     0    26
+##  6        15         0 <NA>      <chr [1]>     0     0   120     0     0    26
+##  7         7         0 J         <chr [1]>     1     1   120     0     0    26
+##  8         2         0 <NA>      <chr [1]>     0     0   120     0     0    26
+##  9        11         0 <NA>      <chr [1]>     0     0   120     0     0    26
+## 10         4         0 <NA>      <chr [1]>     0     0   120     0     0    26
+## # ℹ 630 more rows
+## # ℹ 4 more variables: items[2:4] <chr>, S[2:4] <int>, D[2:4] <int>,
+## #   R[2:4] <int>
+```
+
+#### Maximum likelihood estimation (MLE)
+
+The model is fitted to the data to get maximum likelihood estimates and
+extract the parameter values and place them in a data frame.
+
+
+``` r
+tva_mle_fit3PR = optimizing(tva_model3PR,tva_data3PR)
+
+par_data3PR = enframe(tva_mle_fit3PR$par, name = "parameter")
+
+
+t = mean(tva_data3PR$T)   # fixed exposure duration in seconds
+
+t0_value <- par_data3PR %>% filter(parameter == "t0") %>% pull(value)	  # get the t0 value from the parameter data frame.
+
+# Calculate A values from s-values and t0
+par_data3PR <- par_data3PR %>%   
+	mutate(
+		value = if_else(str_starts(parameter, "C"), value * (t-t0_value)/1000, value),
+    parameter = if_else(str_starts(parameter, "C"), str_replace(parameter, "^C", "A"), parameter)
+	)
+
+par_data3PR
+```
+
+```
+## # A tibble: 9 × 2
+##   parameter  value
+##   <chr>      <dbl>
+## 1 A[1]      1.17
+## 2 A[2]      0.749
+## 3 w[1]      0.290
+## 4 w[2]      0.606
+## 5 w[3]      0.0153
+## 6 w[4]      0.0889
+## 7 alpha     0.394
+## 8 K         4
+## 9 t0        0
+```
+
+#### Display parameter estimates
+
+Plot the attention weights, $w$ and $A$ values, for each display
+location.
+
+
+``` r
+# Calculate the display locations of the letter stimuli.
+display_locations_x = c(50,50,-50,-50)
+display_locations_y = c(50,-50,50,-50)
+
+# Extract the w-values from the set of parameters.
+w_plotdata3PR = par_data3PR %>% 
+  filter(grepl("w",parameter)) %>% 
+  mutate(x=display_locations_x, y=display_locations_y, .before=value)
+w_plotdata3PR
+```
+
+```
+## # A tibble: 4 × 4
+##   parameter     x     y  value
+##   <chr>     <dbl> <dbl>  <dbl>
+## 1 w[1]         50    50 0.290
+## 2 w[2]         50   -50 0.606
+## 3 w[3]        -50    50 0.0153
+## 4 w[4]        -50   -50 0.0889
+```
+
+``` r
+# Plot the parameter values where the size of each symbol indicates the weight.
+ggplot(w_plotdata3PR,aes(x,y,size=value)) + 
+  geom_point() + 
+  scale_size(range = c(0, 7)) + 
+  labs(size="w") +
+  theme(aspect.ratio = 1)
+```
+
+![plot of chunk unnamed-chunk-42](auxiliary/guide-output/unnamed-chunk-42-1.png)
+
+#### Calculate and display predicted values
+
+Calculate predicted values
+
+
+``` r
+# List for each condition of lists of exposure duration for which predicted scores will be calculated 
+Tlist = rep(list(120),16)	# All 16 conditions at 120 ms.
+
+predicted_values = tva_predict_score_by_list(Tlist, tva_data3PR, tva_model3PR, tva_mle_fit3PR) %>% 
+	mutate(condition=factor(condition))  # Make conditions a factor instead of an integer, i.e., for plotting purposes.
+
+predicted_values
+```
+
+```
+## # A tibble: 16 × 5
+##    condition is_masked Display     T  score
+##    <fct>         <dbl> <chr>   <dbl>  <dbl>
+##  1 1                 0 1T0D      120 0.690
+##  2 2                 0 1T0D      120 0.690
+##  3 3                 0 1T0D      120 0.527
+##  4 4                 0 1T0D      120 0.527
+##  5 5                 0 1T1D      120 0.474
+##  6 6                 0 1T1D      120 0.682
+##  7 7                 0 1T1D      120 0.627
+##  8 8                 0 1T1D      120 0.669
+##  9 9                 0 1T1D      120 0.0848
+## 10 10                0 1T1D      120 0.204
+## 11 11                0 1T1D      120 0.184
+## 12 12                0 1T1D      120 0.504
+## 13 13                0 2T0D      120 0.862
+## 14 14                0 2T0D      120 0.708
+## 15 15                0 2T0D      120 0.731
+## 16 16                0 2T0D      120 0.576
+```
+
+Calculate summary of the data set including empirical mean and SEM.
+
+
+``` r
+tva_data3PR_summary <- tva_data3PR %>%
+  rowwise() %>% 
+	mutate(
+  	nS = sum(S),
+  	nD = sum(D),
+  	Display = sprintf("%dT%dD", nS-nD, nD),
+  	score = sum(R)
+  	) %>%
+  group_by(condition,Display, T) %>%
+  summarize(mean_score = mean(score), se_score = sd(score)/sqrt(n())) %>% 
+	mutate(condition=factor(condition))
+```
+
+```
+## `summarise()` has regrouped the output.
+## ℹ Summaries were computed grouped by condition, Display, and T.
+## ℹ Output is grouped by condition and Display.
+## ℹ Use `summarise(.groups = "drop_last")` to silence this message.
+## ℹ Use `summarise(.by = c(condition, Display, T))` for per-operation grouping
+##   (`?dplyr::dplyr_by`) instead.
+```
+
+``` r
+tva_data3PR_summary
+```
+
+```
+## # A tibble: 16 × 5
+## # Groups:   condition, Display [16]
+##    condition Display     T mean_score se_score
+##    <fct>     <chr>   <dbl>      <dbl>    <dbl>
+##  1 1         1T0D      120      0.55    0.0797
+##  2 2         1T0D      120      0.875   0.0530
+##  3 3         1T0D      120      0.4     0.0784
+##  4 4         1T0D      120      0.625   0.0775
+##  5 5         1T1D      120      0.425   0.0792
+##  6 6         1T1D      120      0.475   0.0800
+##  7 7         1T1D      120      0.75    0.0693
+##  8 8         1T1D      120      0.9     0.0480
+##  9 9         1T1D      120      0.1     0.0480
+## 10 10        1T1D      120      0.175   0.0608
+## 11 11        1T1D      120      0.2     0.0641
+## 12 12        1T1D      120      0.425   0.0792
+## 13 13        2T0D      120      0.9     0.0480
+## 14 14        2T0D      120      0.45    0.0797
+## 15 15        2T0D      120      0.75    0.0780
+## 16 16        2T0D      120      0.625   0.0775
+```
+
+Plot the observed and predicted scores.
+
+
+``` r
+predicted_values = predicted_values %>% mutate(Type="Predicted") %>% rename(mean_score=score)
+tva_data3PR_summary = tva_data3PR_summary %>% mutate(Type="Observed")
+
+plotdata3PRa = bind_rows(predicted_values,tva_data3PR_summary)
+plotdata3PRa
+```
+
+```
+## # A tibble: 32 × 7
+##    condition is_masked Display     T mean_score Type      se_score
+##    <fct>         <dbl> <chr>   <dbl>      <dbl> <chr>        <dbl>
+##  1 1                 0 1T0D      120     0.690  Predicted       NA
+##  2 2                 0 1T0D      120     0.690  Predicted       NA
+##  3 3                 0 1T0D      120     0.527  Predicted       NA
+##  4 4                 0 1T0D      120     0.527  Predicted       NA
+##  5 5                 0 1T1D      120     0.474  Predicted       NA
+##  6 6                 0 1T1D      120     0.682  Predicted       NA
+##  7 7                 0 1T1D      120     0.627  Predicted       NA
+##  8 8                 0 1T1D      120     0.669  Predicted       NA
+##  9 9                 0 1T1D      120     0.0848 Predicted       NA
+## 10 10                0 1T1D      120     0.204  Predicted       NA
+## # ℹ 22 more rows
+```
+
+``` r
+ggplot(plotdata3PRa, aes(condition, mean_score, fill=Type, ymin=mean_score-se_score,ymax=mean_score+se_score )) + 
+	geom_col(position = 'dodge') + 
+	geom_errorbar(width = .2,position=position_dodge(.9)) +
+	labs(x="Condition", y="Mean Score")
+```
+
+![plot of chunk unnamed-chunk-45](auxiliary/guide-output/unnamed-chunk-45-1.png)
+
+Plot the correlations between observed predicted scores.
+
+
+``` r
+plotdata3PRb = plotdata3PRa %>% 
+	select(condition,Type,mean_score) %>% 
+	pivot_wider(condition,names_from = Type, values_from=mean_score)
+```
+
+```
+## Warning: Specifying the `id_cols` argument by position was deprecated in tidyr 1.3.0.
+## ℹ Please explicitly name `id_cols`, like `id_cols = condition`.
+## Call `lifecycle::last_lifecycle_warnings()` to see where this warning was
+## generated.
+```
+
+``` r
+correlation = round( cor(plotdata3PRb$Observed,plotdata3PRb$Predicted), 2)
+
+ggplot(plotdata3PRb,aes(Observed,Predicted)) + 
+	geom_point() + 
+	geom_abline(slope=1,intercept = 0) +
+	annotate("text", x = 0.1, y = 1, label = TeX(paste0("$r = ",correlation,"$"))) + 
+	xlim(0,1) + ylim(0,1) +
+	coord_fixed(ratio = 1)
+```
+
+![plot of chunk unnamed-chunk-46](auxiliary/guide-output/unnamed-chunk-46-1.png)
+
+## References

@@ -15,7 +15,7 @@ library(RStanTVA)
 library(brms)
 
 ## -----------------------------------------------------------------------------
-rstan_options(threads_per_chain = parallel::detectCores())
+rstan_options(threads_per_chain = 2)
 
 ## ----meanprobitk--------------------------------------------------------------
 meanprobitK <- Vectorize(function(mK, sigmaK, nS) {
@@ -46,13 +46,13 @@ true_params_narrow2 <- bind_rows(
 head(true_params_narrow2)
 
 ## ----fit_mle_nested_reg, include=FALSE----------------------------------------
-fit_mle_nested_reg <- readRDS("tva_recovery_cache/fit_mle_nested_reg.rds")
+fit_mle_nested_reg <- readRDS("auxiliary/recovery/fit_mle_nested_reg.rds")
 
 ## ----fit_bayes_fixed, include=FALSE-------------------------------------------
-fit_bayesian_nested <- readRDS("tva_recovery_cache/fit_bayesian_nested.rds")
+fit_bayesian_nested <- readRDS("auxiliary/recovery/fit_bayesian_nested.rds")
 
 ## ----fit_bayesian_hierarchical_globals, include=FALSE-------------------------
-fit_bayesian_hierarchical_globals <- readRDS("tva_recovery_cache/fit_bayesian_hierarchical_globals.rds")
+fit_bayesian_hierarchical_globals <- readRDS("auxiliary/recovery/fit_bayesian_hierarchical_globals.rds")
 
 ## ----plot-bayes, fig.width = 8, fig.height = 5, dpi = 100---------------------
 figdat <- bind_rows(
